@@ -1,5 +1,9 @@
 # Fiba Tracker - Architecture Document
 
+**Status**: Phase 1 COMPLETED ✅ (2025-01-04)  
+**Version**: 1.1  
+**Last Updated**: 2025-01-04
+
 ## Table of Contents
 1. [Overview](#overview)
 2. [System Architecture](#system-architecture)
@@ -11,6 +15,7 @@
 8. [Project Structure](#project-structure)
 9. [Implementation Plan](#implementation-plan)
 10. [Development Guidelines](#development-guidelines)
+11. [Implementation Progress](#implementation-progress)
 
 ---
 
@@ -123,15 +128,17 @@
 class TickerInfo:
     """
     Static ticker information (loaded from main.ticker table)
+    Simplified - only precision fields needed
     """
-    symbol: str              # BTCUSDT
-    binance_id: int          # exchange ID
+    symbol: str              # BTCUSDT (from name column)
     price_precision: int     # decimal places for price
     qty_precision: int       # decimal places for quantity
-    min_notional: float      # minimum order value
-    tick_size: float         # minimum price movement
-    step_size: float         # minimum quantity movement
+    
+    def round_price(self, price: float) -> float
+    def round_qty(self, quantity: float) -> float
 ```
+
+**Note**: Loaded from `main.ticker` table where `status_id = 2` (trading tickers).
 
 ### TickerDynamic
 ```python
@@ -187,17 +194,33 @@ class Fiba:
     
     # Methods
     def level_to_price(self, level: int) -> float:
-        """Convert Fibonacci level (0-1000) to price"""
+        """
+        Convert Fibonacci level (0-1000) to price
+        CRITICAL: Levels calculated FROM EXTREMUM TO START
+        - Level 0 = extremum_price
+        - Level 500 = 50% retracement back to start
+        - Level 1000 = start_price
+        """
         
     def price_to_level(self, price: float) -> int:
-        """Convert price to Fibonacci level (0-1000)"""
+        """
+        Convert price to Fibonacci level (0-1000)
+        CRITICAL: Levels calculated FROM EXTREMUM TO START
+        """
+    
+    def set_start_from_candle(self, candle_timestamp: int):
+        """
+        Set start_time from first candle and regenerate fiba_id
+        Called when processing the first candle in a new fiba.
+        """
         
     def to_dict(self) -> dict:
         """Serialize for JSON/broadcast"""
-        
-    def to_db_model(self) -> FibaDBModel:
-        """Convert to SQLAlchemy model"""
 ```
+
+**CRITICAL**: Fibonacci levels are calculated **FROM EXTREMUM TO START**, not from start to extremum:
+- LONG: Level 0 = high (extremum), Level 1000 = low (start)
+- SHORT: Level 0 = low (extremum), Level 1000 = high (start)
 
 ### Candle
 ```python
@@ -251,16 +274,21 @@ class Direction(Enum):
 ### External Table (read-only)
 ```sql
 -- Managed externally, read by application
+-- Located in main schema (main.ticker)
 main.ticker (
-    symbol VARCHAR(20) PRIMARY KEY,
-    binance_id BIGINT NOT NULL,
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(20) NOT NULL,          -- Trading pair (BTCUSDT)
     price_precision INT NOT NULL,
     qty_precision INT NOT NULL,
-    min_notional DECIMAL(20, 8) NOT NULL,
-    tick_size DECIMAL(20, 8) NOT NULL,
-    step_size DECIMAL(20, 8) NOT NULL,
+    status_id INT NOT NULL,             -- 2 = trading/active
+    tick_size FLOAT,
+    step_size FLOAT,
+    min_notional FLOAT,
     -- other fields managed externally
 )
+
+-- Application filters: WHERE status_id = 2
+-- Application maps: name → symbol in TickerInfo
 ```
 
 ### Application Tables
@@ -1257,8 +1285,10 @@ fiba_tracker/
 3. **Reset on same candle**: When ACTIVE resets at level 500, new FORMING created immediately
 4. **TIMEOUT handling**: Close active fibas if disconnect > MAX_RECOVERY_CANDLES
 5. **Auto-sync tickers**: New tickers auto-started, delisted auto-stopped
-6. **External table**: `main.ticker` is read-only, managed externally
+6. **External table**: `main.ticker` is read-only, managed externally (status_id = 2)
 7. **No history needed**: Deleted fibas not stored (can reconstruct from historical data)
+8. **Fibonacci levels**: Calculated FROM EXTREMUM TO START (level 0 = extremum, level 1000 = start)
+9. **Fiba ID**: Uses timestamp of FIRST CANDLE in the series, not current time
 
 ---
 
@@ -1275,6 +1305,85 @@ fiba_tracker/
 
 ---
 
-**Document Version**: 1.0  
+## Implementation Progress
+
+### Phase 1: Foundation ✅ COMPLETED (2025-01-04)
+
+#### Config
+- ✅ `config/config.example.py` - Example configuration with all parameters
+
+#### Models
+- ✅ `models/enums.py` - All enum types (TickerStatus, FibaStatus, ExitReason, Direction)
+- ✅ `models/candle.py` - OHLCV candle with Binance parsers
+- ✅ `models/fiba.py` - Fibonacci structure with corrected level calculations
+  - ✅ Fixed: Levels calculated FROM EXTREMUM TO START
+  - ✅ Added: `set_start_from_candle()` method for proper ID generation
+- ✅ `models/ticker_info.py` - Simplified static info (only precision fields)
+  - ✅ Removed: binance_id, min_notional, tick_size, step_size
+  - ✅ Changed: format_price/format_quantity → round_price/round_qty (return float)
+- ✅ `models/ticker_dynamic.py` - Dynamic state (in-memory only)
+  - ✅ Removed: `create_empty()` method (fibas created only from real candles)
+
+#### Utils
+- ✅ `utils/logger.py` - Advanced logging with session directories
+  - ✅ Structure: logs/YYYY-MM-DD_HH-MM-SS/{system,tickers,problems}/
+  - ✅ Per-ticker logging with auto-created folders
+  - ✅ Removed: Convenience functions (direct logger usage)
+
+#### Database
+- ✅ `database/models.py` - SQLAlchemy ORM models
+  - ✅ `FibaDBModel` - fibas table
+  - ✅ `TickerInfoDBModel` - main.ticker external table (updated for real schema)
+- ✅ `database/db_manager.py` - Async database manager
+  - ✅ Fiba CRUD operations (save, load, close)
+  - ✅ Ticker info loading (filters status_id = 2, maps name → symbol)
+  - ✅ Connection pooling and error handling
+
+### Phase 2: Core Logic (In Progress)
+- ⏳ `core/fiba_updater.py` - Real-time fiba processing
+- ⏳ `core/fiba_finder.py` - Historical fiba discovery
+- ⏳ `core/historical_data_loader.py` - Binance REST API integration
+- ⏳ `core/ticker_recoverer.py` - State recovery logic
+
+### Phase 3: Management (Not Started)
+- ⏳ `models/ticker.py` - Ticker actor class
+- ⏳ `core/ticker_manager.py` - Ticker lifecycle management
+- ⏳ `core/ticker_synchronizer.py` - Auto-sync with main.ticker
+
+### Phase 4: Services (Not Started)
+- ⏳ `core/broadcast_manager.py` - WebSocket broadcasting
+- ⏳ `services/rest_api_service.py` - FastAPI REST API
+- ⏳ `core/health_checker.py` - Health monitoring
+- ⏳ `services/monitoring_service.py` - Prometheus metrics
+
+### Phase 5: Integration (Not Started)
+- ⏳ `shared/application.py` - Application orchestrator
+- ⏳ `main.py` - Entry point
+- ⏳ Testing & debugging
+- ⏳ Documentation
+
+### Key Corrections Made
+
+1. **Fibonacci Level Calculations**:
+   - Corrected formula to calculate FROM EXTREMUM TO START
+   - Updated all documentation and examples
+   - Added `set_start_from_candle()` method
+
+2. **TickerInfo Simplification**:
+   - Removed unnecessary fields (binance_id, min_notional, tick_size, step_size)
+   - Changed methods to return float instead of string
+   - Updated database mapping for real schema (id, name, status_id)
+
+3. **Logger Structure**:
+   - Removed convenience functions for cleaner API
+   - Kept only essential methods
+
+4. **TickerDynamic**:
+   - Removed `create_empty()` - fibas created only from real candles
+   - Proper initialization will be in FibaFinder/FibaUpdater
+
+---
+
+**Document Version**: 1.1  
 **Last Updated**: 2025-01-04  
-**Status**: APPROVED ✅
+**Status**: Phase 1 COMPLETED ✅, Ready for Phase 2
