@@ -65,28 +65,40 @@
 │  LAYER 2: Ticker Processing (×600 async tasks)              │
 │  TickerTask (Actor model)                                   │
 │  ┌──────────────────────────────────────────────────────┐   │
-│  │ Initialization/Recovery Phase:                       │   │
-│  │ 1. Load fibas from DB                                │   │
-│  │ 2. If no fibas → fetch 200 candles                   │   │
-│  │ 3. If fibas exist → fetch from start_time           │   │
-│  │ 4. Process via FibaFinder                            │   │
-│  │ 5. Mark as synced                                    │   │
+│  │ INITIALIZING Phase:                                  │   │
+│  │ 1. Create TickerDynamic (empty fibas)                │   │
+│  │ 2. Connect WebSocket (kline stream)                  │   │
+│  │ 3. Initialize components                             │   │
+│  │ 4. WebSocket messages: IGNORED                       │   │
+│  │ 5. Broadcast: {"status": "initializing"}            │   │
 │  │                                                       │   │
-│  │ Streaming Phase:                                     │   │
-│  │ 1. Subscribe to 1h kline stream                      │   │
-│  │ 2. Process closed candles via FibaUpdater           │   │
-│  │ 3. Save fibas to DB (only ACTIVE/BAD_*)             │   │
-│  │ 4. Broadcast updates                                 │   │
+│  │ RECOVERING Phase:                                    │   │
+│  │ 1. Load historical candles (200) via REST API       │   │
+│  │ 2. Fill ticker_dynamic.recent_candles                │   │
+│  │ 3. Process all candles via FibaUpdater              │   │
+│  │ 4. Reconstruct fibas from history                    │   │
+│  │ 5. WebSocket messages: IGNORED during this phase    │   │
+│  │ 6. Broadcast: {"status": "recovering"}              │   │
+│  │ 7. Mark as synced                                    │   │
+│  │                                                       │   │
+│  │ STREAMING Phase:                                     │   │
+│  │ 1. Process WebSocket kline updates                   │   │
+│  │ 2. add_or_update_candle() for updates               │   │
+│  │ 3. process_candle() via FibaUpdater                 │   │
+│  │ 4. Save ACTIVE/BAD_* fibas to DB                    │   │
+│  │ 5. Broadcast ticker updates                          │   │
 │  └──────────────────────────────────────────────────────┘   │
 └─────┬────────────────────────────────────────────────────┬───┘
       │                                                    │
 ┌─────▼──────────────────┐                      ┌─────────▼─────┐
-│  FibaUpdater           │                      │  FibaFinder   │
-│  (real-time)           │                      │  (historical) │
-│  - Process 1 candle    │                      │  - Process N  │
-│  - Update fibas        │                      │    candles    │
-│  - Manage recent_candles│                     │  - Find fibas │
-└────────────────────────┘                      └───────────────┘
+│  FibaUpdater           │                      │  Historical   │
+│  (unified logic)       │                      │  DataLoader   │
+│  - Process 1 candle    │                      │  - Fetch N    │
+│  - Works for historical│                      │    candles    │
+│  - Works for real-time │                      │  - REST API   │
+│  - Update fibas        │                      └───────────────┘
+│  - Manage transitions  │
+└────────────────────────┘
       │                                                    │
 ┌─────▼────────────────────────────────────────────────────▼────┐
 │  LAYER 3: Persistence                                         │
@@ -148,16 +160,23 @@ class TickerDynamic:
     Dynamic ticker state (in-memory only, reconstructed from fibas)
     """
     symbol: str
-    long_fiba: Fiba                    # ALWAYS exists (never None)
-    short_fiba: Fiba                   # ALWAYS exists (never None)
-    recent_candles: deque[Candle]      # Stored until ACTIVE or reset
-    is_synced: bool                    # Recovery completed?
-    last_sync_time: int                # Last sync timestamp
-    processing_errors_count: int       # Error counter
-    updated_at: int                    # Last update timestamp
+    status: TickerStatus                   # INITIALIZING, RECOVERING, STREAMING
+    long_fiba: Fiba                        # ALWAYS exists (never None)
+    short_fiba: Fiba                       # ALWAYS exists (never None)
+    recent_candles: deque[Candle]          # Stored, not cleared (maxlen=300)
+    is_synced: bool                        # Recovery completed?
+    last_sync_time: int                    # Last sync timestamp
+    processing_errors_count: int           # Error counter
+    updated_at: int                        # Last update timestamp
+    
+    def add_or_update_candle(self, candle: Candle)
+    def get_last_candle_timestamp(self) -> int
 ```
 
-**Important**: `TickerDynamic` is NOT persisted to DB. Only `Fiba` objects are stored.
+**Important**: 
+- `TickerDynamic` is NOT persisted to DB. Only `Fiba` objects are stored.
+- `recent_candles` uses `deque(maxlen=300)` - automatically manages size
+- `add_or_update_candle()` checks timestamp to update or append
 
 ### Fiba
 ```python
@@ -534,83 +553,66 @@ class SyncResult:
 ```python
 class FibaUpdater:
     """
-    Real-time fiba processing (streaming mode)
-    Updates fibas on each closed candle
+    Unified fiba processing (works for both historical and real-time)
+    Processes one candle at a time
     """
     
-    def __init__(self, config: Config):
+    def __init__(self, logger: logging.Logger, config: Config):
+        self.logger = logger  # Ticker-specific logger
         self.config = config
     
     def process_candle(
         self,
-        dynamic: TickerDynamic,
+        ticker_dynamic: TickerDynamic,
         candle: Candle
     ) -> TickerDynamic:
         """
-        Process closed candle:
-        1. Add candle to recent_candles
+        Process one candle (historical or real-time):
+        1. add_or_update_candle() - handles updates vs new candles
         2. Process LONG fiba
         3. Process SHORT fiba
-        4. Manage recent_candles (clear on ACTIVE/reset)
-        5. Return updated dynamic
+        4. Return updated ticker_dynamic
         
         Logic:
-        - Update extremum prices
-        - Check status transitions (FORMING → ACTIVE/BAD_*)
-        - Check resets (forming_level broken, level 500 reached)
-        - Create new FORMING on same candle after reset
+        - Checks last_candle_timestamp to detect new vs update
+        - Updates extremum prices
+        - Status transitions (FORMING → ACTIVE/BAD_*)
+        - Resets (forming_level broken, level 500 reached)
+        - Creates new FORMING immediately after reset
+        
+        Works for:
+        - Historical candles during RECOVERING phase
+        - Real-time updates during STREAMING phase
         """
     
     def _process_direction(
         self,
         fiba: Fiba,
         candle: Candle,
-        recent_candles: deque[Candle]
-    ) -> Fiba:
+        recent_candles: deque[Candle],
+        direction: Direction,
+        symbol: str
+    ) -> Optional[Fiba]:
         """
         Process single direction (LONG or SHORT):
-        1. Check reset conditions
+        1. Check reset conditions (BEFORE processing)
         2. Update prices and counters
-        3. Check status transitions
-        4. Return updated fiba
+        3. Check status transitions (AFTER processing)
+        4. Return updated fiba or None if skipped (bad_pump)
         """
 ```
 
 **Fiba Logic Summary**:
 - **FORMING → ACTIVE**: `bars_count >= 2` AND `percentage >= min_percentage_for_active`
-- **FORMING reset**: `bars_count >= 2` AND price breaks `forming_level`
+- **FORMING → BAD_BEGIN**: Second candle reverses and breaks `bad_begin_level` (400)
+- **FORMING reset**: `bars_count >= 2` AND price breaks `forming_level` (500)
 - **ACTIVE reset**: Price reaches level 500 (50% retracement)
-- **BAD_BEGIN**: Second candle reverses and breaks `bad_begin_level` (400)
-- **BAD_PUMP**: Single candle too large (> `min_pct * bad_pump_multiplier`)
-- **BAD_REVERSAL**: First candle large but closes with reversal
+- **ACTIVE timeout**: `bars_count >= max_bars_in_fiba` (300)
+- **ACTIVE consolidation**: `bars_since_extremum >= max_bars_since_extremum` (200)
+- **BAD_PUMP**: Single candle too large (skipped, returns None)
+- **BAD_REVERSAL**: First candle large but closes with reversal (skipped, returns None)
 
-### 6. FibaFinder
-```python
-class FibaFinder:
-    """
-    Historical fiba discovery (recovery mode)
-    Processes batch of candles to find current fibas
-    """
-    
-    def __init__(self, config: Config):
-        self.updater = FibaUpdater(config)
-    
-    def find_fibas(
-        self,
-        symbol: str,
-        candles: List[Candle]
-    ) -> TickerDynamic:
-        """
-        Find fibas on historical data:
-        1. Create empty TickerDynamic
-        2. Process all candles sequentially via updater
-        3. Return TickerDynamic with discovered fibas
-        
-        Uses same algorithm as FibaUpdater
-        """
-```
-
-### 7. TickerRecoverer
+### 6. HistoricalDataLoader
 ```python
 class TickerRecoverer:
     """
@@ -627,26 +629,62 @@ class TickerRecoverer:
            - Fetch INITIAL_CANDLES_COUNT (200) candles
            - Find fibas via FibaFinder
            - Mark as synced
-        
-        3. If fibas EXIST:
-           - Calculate missing candles (from earliest start_time to now)
-           - If missing <= MAX_RECOVERY_CANDLES (200):
-             * Fetch missing candles
-             * Process via FibaFinder
-           - If missing > MAX_RECOVERY_CANDLES:
-             * Close active fibas with TIMEOUT reason
-             * Fetch last 200 candles
-             * Find new fibas
-        
-        4. Return synced TickerDynamic
-        """
+### 7. TickerRecoverer
+```python
+class TickerRecoverer:
+    """
+    Recovers ticker state from database and historical candles
     
-    async def recover_all_tickers(
+    SMART RECOVERY STRATEGY:
+    1. Load active fibas from DB (long, short)
+    2. Determine which candles to fetch:
+       - No fibas in DB → fetch INITIAL_CANDLES_COUNT (200)
+       - Fibas exist → fetch from earliest start_time (limited by MAX_RECOVERY_CANDLES)
+    3. Create TickerDynamic with loaded/new fibas
+    4. Process all candles via FibaUpdater
+    5. Mark as synced
+    
+    FibaUpdater automatically:
+    - Continues ACTIVE fibas if valid
+    - Resets fibas if level_500 reached / timeout / consolidation
+    - Closes old fibas to DB
+    - Creates new FORMING fibas
+    """
+    
+    def __init__(
         self,
-        ticker_infos: List[TickerInfo]
-    ) -> Dict[str, TickerDynamic]:
+        db_manager: DBManager,
+        historical_loader: HistoricalDataLoader,
+        logger: logging.Logger,
+        initial_candles_count: int = 200,
+        max_recovery_candles: int = 200
+    ):
+        self.db_manager = db_manager
+        self.historical_loader = historical_loader
+        self.logger = logger
+        self.initial_candles_count = initial_candles_count
+        self.max_recovery_candles = max_recovery_candles
+    
+    async def recover_ticker(
+        self,
+        ticker_info: TickerInfo,
+        fiba_updater: FibaUpdater
+    ) -> TickerDynamic:
         """
-        Recover all tickers (on application start)
+        Recover ticker state from DB + historical data
+        
+        Steps:
+        1. Load active fibas from DB (if exist)
+        2. Determine candle range:
+           - No fibas → INITIAL_CANDLES_COUNT
+           - Fibas exist → from earliest start_time (max MAX_RECOVERY_CANDLES)
+        3. Create TickerDynamic (with loaded/new fibas)
+        4. Fill recent_candles with historical data
+        5. Process all candles via FibaUpdater
+        6. Mark as synced
+        
+        Returns:
+            Recovered TickerDynamic with correct fiba state
         """
 ```
 
@@ -654,30 +692,115 @@ class TickerRecoverer:
 ```python
 class HistoricalDataLoader:
     """
-    Loads historical candles from Binance REST API
+    Loads historical candles from Binance Futures REST API
+    
+    Simple implementation without queueing.
+    Concurrency controlled by Application (sequential startup).
     """
     
-    async def fetch_klines(
+    def __init__(
+        self,
+        binance_client,  # Shared Binance HTTP client
+        logger: logging.Logger,
+        timeout: int = 10
+    ):
+        self.binance_client = binance_client
+        self.logger = logger
+        self.timeout = timeout
+    
+    async def fetch_candles(
         self,
         symbol: str,
         interval: str = "1h",
-        from_time: int,
-        to_time: int,
-        limit: int = 1000
+        limit: int = 200
     ) -> List[Candle]:
         """
-        Fetch candles from Binance:
-        - Handles pagination (1000 candles per request)
-        - Returns sorted by timestamp ascending
+        Fetch recent historical candles
+        
+        Returns:
+            List of Candle objects, ordered by timestamp (oldest first)
+        
+        API: GET /fapi/v1/klines
+        """
+    
+    async def fetch_candles_since(
+        self,
+        symbol: str,
+        start_time: int,
+        interval: str = "1h",
+        max_candles: int = 200
+    ) -> List[Candle]:
+        """
+        Fetch candles from specific start time to now
+        
+        Used for recovery when active fibas exist in DB.
+        
+        API: GET /fapi/v1/klines?startTime=...
         """
 ```
 
-### 9. BroadcastManager
+### 9. BinanceStreamFactory
+```python
+class BinanceStreamFactory:
+    """
+    Factory for creating Binance WebSocket streams
+    
+    Encapsulates stream creation logic:
+    - Creates kline streams via BinanceSocketManager
+    - Provides clean interface for TickerTask
+    - Enables easy mocking for tests
+    """
+    
+    def __init__(
+        self,
+        binance_client,  # python-binance Client
+        logger: logging.Logger
+    ):
+        self.binance_client = binance_client
+        self.logger = logger
+    
+    def create_kline_stream(self, symbol: str, interval: str = '1h'):
+        """
+        Create kline WebSocket stream
+        
+        Args:
+            symbol: Trading pair (BTCUSDT)
+            interval: Timeframe (1h)
+        
+        Returns:
+            AsyncContextManager for WebSocket stream
+        
+        Usage:
+            stream = factory.create_kline_stream("BTCUSDT", "1h")
+            
+            async with stream as s:
+                while True:
+                    msg = await s.recv()
+                    # Process kline message
+        
+        Message format:
+            {
+              'e': 'kline',
+              's': 'BTCUSDT',
+              'k': {
+                't': 1699123200000,  # Open time
+                'o': '34500.00',     # Open
+                'h': '34800.00',     # High
+                'l': '34400.00',     # Low
+                'c': '34750.00',     # Close
+                'v': '1234.56',      # Volume
+                'x': True            # Is closed?
+              }
+            }
+        """
+```
+
+### 10. BroadcastManager
 ```python
 class BroadcastManager:
     """
     WebSocket server for clients
-    Broadcasts fiba updates every 1 second
+    Broadcasts fiba updates and status messages
     """
     
     def __init__(self, config: Config):
@@ -695,6 +818,19 @@ class BroadcastManager:
         Update cache and broadcast to subscribers:
         1. Update ticker_cache[symbol]
         2. Send to subscribed clients immediately
+        
+        Only sent when status = STREAMING
+        """
+    
+    async def broadcast_status(self, symbol: str, status: TickerStatus, message: str):
+        """
+        Broadcast ticker status (INITIALIZING, RECOVERING, ERROR)
+        
+        Sent when:
+        - Status != STREAMING
+        - Ticker starting up
+        - Ticker recovering
+        - Error occurred
         """
     
     async def run_periodic_broadcast(self):
@@ -716,32 +852,43 @@ class BroadcastManager:
         """Get active subscriptions"""
 ```
 
-**Broadcast Format**:
+**Broadcast Formats**:
+
+1. **Ticker Update (STREAMING)**:
 ```json
 {
-  "type": "fiba_update",
+  "type": "ticker_update",
   "symbol": "BTCUSDT",
+  "status": "streaming",
   "timestamp": 1699123200000,
   "long_fiba": {
     "fiba_id": "BTCUSDT_LONG_1699100000000",
-    "status": "ACTIVE",
-    "direction": "LONG",
+    "status": "active",
+    "bad_pattern": "none",
+    "direction": "long",
     "start_price": 34500.0,
     "extremum_price": 36800.0,
     "percentage": 6.67,
+    "current_lvl": 350,
+    "lowest_lvl": 450,
     "bars_count": 12,
+    "bars_since_extremum": 3,
     "start_time": 1699100000000,
     "extremum_time": 1699120000000,
     "forming_level_price": 35650.0
   },
   "short_fiba": {
     "fiba_id": "BTCUSDT_SHORT_1699110000000",
-    "status": "FORMING",
-    "direction": "SHORT",
+    "status": "forming",
+    "bad_pattern": "bad_begin",
+    "direction": "short",
     "start_price": 36000.0,
     "extremum_price": 35200.0,
     "percentage": 2.22,
+    "current_lvl": 200,
+    "lowest_lvl": 280,
     "bars_count": 3,
+    "bars_since_extremum": 1,
     "start_time": 1699110000000,
     "extremum_time": 1699115000000,
     "forming_level_price": 35600.0
@@ -749,9 +896,93 @@ class BroadcastManager:
 }
 ```
 
-**Note**: Both `long_fiba` and `short_fiba` ALWAYS present (never null).
+2. **Ticker Status (INITIALIZING/RECOVERING/ERROR)**:
+```json
+{
+  "type": "ticker_status",
+  "symbol": "BTCUSDT",
+  "status": "recovering",
+  "message": "Loading historical data...",
+  "timestamp": 1699123200000
+}
+```
 
-### 10. HealthChecker
+**Status messages**:
+- `initializing`: "Starting up..."
+- `recovering`: "Loading historical data..."
+- `streaming`: (sends ticker_update instead)
+- `error`: "Connection error" / "Processing error"
+
+**Fiba fields**:
+- `current_lvl`: Current Fibonacci level (0-1000) based on close price
+- `lowest_lvl`: Deepest retracement level reached (max of all current_lvl values)
+- `bad_pattern`: Bad pattern marking ("none", "bad_begin", "bad_pump", "bad_reversal")
+- `bars_since_extremum`: Bars since last extremum update (for consolidation detection)
+
+**Note**: Both `long_fiba` and `short_fiba` ALWAYS present in ticker_update (never null).
+
+### 10. TelegramNotifier
+```python
+class TelegramNotifier:
+    """
+    Sends error notifications to Telegram
+    
+    Used for critical errors that require human attention:
+    - Ticker stopped due to FibaUpdater error
+    - Database connection failures
+    - WebSocket connection failures (after max retries)
+    - System-level errors
+    """
+    
+    def __init__(
+        self,
+        bot_token: str,
+        chat_id: str,
+        logger: logging.Logger
+    ):
+        self.bot_token = bot_token
+        self.chat_id = chat_id
+        self.logger = logger
+    
+    async def send_error(
+        self,
+        message: str,
+        error: Optional[Exception] = None
+    ):
+        """
+        Send error notification to Telegram
+        
+        Args:
+            message: Error description
+            error: Optional exception object
+        
+        Format:
+            🔴 ERROR: Ticker BTCUSDT stopped
+            Reason: FibaUpdater failed
+            Error: division by zero
+            Time: 2025-01-05 12:34:56
+        """
+    
+    async def send_warning(self, message: str):
+        """
+        Send warning notification
+        
+        Used for recoverable issues:
+        - Temporary connection issues
+        - Retry attempts
+        """
+    
+    async def send_info(self, message: str):
+        """
+        Send informational message
+        
+        Used for:
+        - System startup/shutdown
+        - Ticker synchronization results
+        """
+```
+
+### 11. HealthChecker
 ```python
 class HealthChecker:
     """
@@ -1283,12 +1514,19 @@ fiba_tracker/
 1. **Both fibas ALWAYS exist**: Never send `long_fiba: null` or `short_fiba: null`
 2. **FORMING not saved**: Only ACTIVE/BAD_* statuses persisted to DB
 3. **Reset on same candle**: When ACTIVE resets at level 500, new FORMING created immediately
-4. **TIMEOUT handling**: Close active fibas if disconnect > MAX_RECOVERY_CANDLES
+4. **WebSocket during RECOVERING**: Ignore all WebSocket messages until STREAMING status
 5. **Auto-sync tickers**: New tickers auto-started, delisted auto-stopped
 6. **External table**: `main.ticker` is read-only, managed externally (status_id = 2)
-7. **No history needed**: Deleted fibas not stored (can reconstruct from historical data)
+7. **Unified FibaUpdater**: Works for both historical and real-time (no FibaFinder)
 8. **Fibonacci levels**: Calculated FROM EXTREMUM TO START (level 0 = extremum, level 1000 = start)
 9. **Fiba ID**: Uses timestamp of FIRST CANDLE in the series, not current time
+10. **Candle updates**: Use `add_or_update_candle()` - checks timestamp to update vs append
+11. **Broadcast only when STREAMING**: Status messages for INITIALIZING/RECOVERING
+12. **BadPattern priority**: First detected pattern is kept (NONE → PATTERN, never overwritten)
+13. **Smart recovery**: Load from DB if fibas exist, fetch from earliest start_time (max 200 candles)
+14. **Sequential startup**: 1 ticker every 1.2 seconds (WebSocket connection limit: 300/5min)
+15. **FibaUpdater saves to DB**: Automatic saves for ACTIVE/BAD_* on significant changes
+16. **current_lvl tracking**: Updated every candle, lowest_lvl tracks deepest retracement
 
 ---
 
@@ -1339,20 +1577,21 @@ fiba_tracker/
   - ✅ Ticker info loading (filters status_id = 2, maps name → symbol)
   - ✅ Connection pooling and error handling
 
-### Phase 2: Core Logic (In Progress)
-- ⏳ `core/fiba_updater.py` - Real-time fiba processing
-- ⏳ `core/fiba_finder.py` - Historical fiba discovery
-- ⏳ `core/historical_data_loader.py` - Binance REST API integration
-- ⏳ `core/ticker_recoverer.py` - State recovery logic
+### Phase 2: Core Logic (Completed ✅)
+- ✅ `core/fiba_updater.py` - Real-time fiba processing (async, with DB saves, BadPattern support)
+- ✅ `core/historical_data_loader.py` - Binance Futures REST API integration
+- ✅ `core/ticker_recoverer.py` - Smart recovery (loads from DB, fetches historical data)
 
-### Phase 3: Management (Not Started)
-- ⏳ `models/ticker.py` - Ticker actor class
-- ⏳ `core/ticker_manager.py` - Ticker lifecycle management
+### Phase 3: Management (75% Complete)
+- ✅ `core/ticker_task.py` - Ticker actor (lifecycle, WebSocket, reconnect)
+- ✅ `core/ticker_manager.py` - Manages all ticker actors (sequential startup, global ops)
 - ⏳ `core/ticker_synchronizer.py` - Auto-sync with main.ticker
 
-### Phase 4: Services (Not Started)
+### Phase 4: Services (20% Complete)
+- ✅ `services/binance_stream_factory.py` - Factory for creating Binance WebSocket streams
 - ⏳ `core/broadcast_manager.py` - WebSocket broadcasting
 - ⏳ `services/rest_api_service.py` - FastAPI REST API
+- ⏳ `services/telegram_notifier.py` - Error notifications to Telegram
 - ⏳ `core/health_checker.py` - Health monitoring
 - ⏳ `services/monitoring_service.py` - Prometheus metrics
 
@@ -1374,6 +1613,90 @@ fiba_tracker/
    - Changed methods to return float instead of string
    - Updated database mapping for real schema (id, name, status_id)
 
+3. **Recovery Flow Simplified** (2025-01-04):
+   - Removed FibaFinder - unified logic in FibaUpdater
+   - FibaUpdater works for both historical and real-time processing
+   - Always fetch 200 candles on recovery (no DB loading)
+   - Three-phase flow: INITIALIZING → RECOVERING → STREAMING
+   - WebSocket messages ignored during INITIALIZING and RECOVERING
+
+4. **Ticker Status and Broadcast**:
+   - Added TickerStatus to TickerDynamic
+   - Broadcast ticker_update only when STREAMING
+   - Broadcast ticker_status for INITIALIZING/RECOVERING/ERROR
+   - Simple status messages (no progress tracking)
+
+5. **Candle Updates**:
+   - `add_or_update_candle()` checks timestamp
+   - Handles WebSocket candle updates correctly
+   - `get_last_candle_timestamp()` for bars_count logic
+
+6. **FibaUpdater Async + DB Saves** (2025-01-05):
+   - Made FibaUpdater async with DBManager
+   - Smart save logic with `needs_save` flag
+   - Saves only ACTIVE/BAD_* fibas (never FORMING)
+   - Automatic DB close on resets (level_500, timeout, consolidation)
+   - Added current_lvl and lowest_lvl tracking
+
+7. **BadPattern Support** (2025-01-05):
+   - Added `BadPattern` enum (NONE, BAD_BEGIN, BAD_PUMP, BAD_REVERSAL)
+   - Added `bad_pattern` field to Fiba (temporary marking during FORMING)
+   - First detected pattern has priority (never overwritten)
+   - Applied to status on FORMING → ACTIVE transition
+   - Stored in DB and broadcasted to clients
+
+8. **Smart Recovery Strategy** (2025-01-05):
+   - TickerRecoverer loads active fibas from DB
+   - If no fibas → fetch INITIAL_CANDLES_COUNT (200)
+   - If fibas exist → fetch from earliest start_time (limited by MAX_RECOVERY_CANDLES)
+   - FibaUpdater processes all candles and handles transitions automatically
+   - Continues ACTIVE fibas if valid, resets if needed
+
+9. **HistoricalDataLoader** (2025-01-05):
+   - Simple implementation without queueing
+   - Two methods: `fetch_candles()` and `fetch_candles_since()`
+   - Uses shared `binance_client` from Application
+   - Concurrency controlled by sequential startup (1.2 sec interval)
+
+### Implementation Notes
+
+**Order of Operations in FibaUpdater._process_direction:**
+1. UPDATE extremum (without bars++)
+2. UPDATE current_lvl and lowest_lvl
+3. CHECK forming_reset (bars >= 2)
+4. CHECK timeout/consolidation (ACTIVE only)
+5. INCREMENT bars (if new candle)
+6. CHECK bad_patterns (if bad_pattern == NONE)
+7. CHECK forming_to_active
+8. CHECK level_500 (ACTIVE reset)
+9. DETERMINE needs_save
+10. SAVE TO DB if needs_save and should_save_to_db()
+
+**When FibaUpdater Saves to DB:**
+- ✅ FORMING → ACTIVE/BAD_* (first save)
+- ✅ Extremum updated (for ACTIVE fibas)
+- ✅ Status changed (any transition except to FORMING)
+- ✅ New candle for ACTIVE fibas (every 1 hour)
+- ✅ Reset with close_fiba() (level_500, timeout, consolidation)
+
+**Recovery Startup Flow:**
+```
+Application Start:
+  ↓
+Load ticker_infos from main.ticker (status_id=2)
+  ↓
+For each ticker (sequential, 1.2 sec interval):
+  1. Load active fibas from DB
+  2. Fetch historical candles:
+     - No fibas → 200 recent candles
+     - Fibas exist → from earliest start_time (max 200)
+  3. Create TickerDynamic with loaded/new fibas
+  4. Process all candles via FibaUpdater
+  5. Start WebSocket stream
+  ↓
+All tickers running in STREAMING mode
+```
+
 3. **Logger Structure**:
    - Removed convenience functions for cleaner API
    - Kept only essential methods
@@ -1384,6 +1707,39 @@ fiba_tracker/
 
 ---
 
-**Document Version**: 1.1  
-**Last Updated**: 2025-01-04  
-**Status**: Phase 1 COMPLETED ✅, Ready for Phase 2
+## Recent Changes (Session 2025-01-05)
+
+### Completed Components
+1. **TickerRecoverer** - Smart recovery with open/closed fiba handling
+   - `load_latest_fibas()` - Gets last fiba (open or closed)
+   - Auto-close old open fibas (> 900 bars) with TIMEOUT
+   - Smart candle fetching based on fiba state
+
+2. **TickerTask** - Actor for single ticker
+   - Lifecycle management (start → recover → stream → stop)
+   - WebSocket reconnect with linear backoff [1,2,3,5,10,15,30,60]s
+   - 5-minute disconnect threshold → full recovery
+   - Fatal error handling with Telegram notifications
+
+3. **TickerManager** - Orchestrates all tickers
+   - Sequential startup (1.2 sec interval) - respects Binance limits
+   - Parallel shutdown for fast cleanup
+   - Shared vs ticker-specific component management
+   - Global operations (get states, reset fibas)
+
+### Bug Fixes
+1. **DBManager** - Added `sql_echo` parameter for SQL debugging
+2. **TickerRecoverer** - Fixed dynamic attribute issue (returned tuple instead)
+3. **TickerTask** - Removed non-existent `create_initial()` method
+4. **TickerTask** - Fixed `None` disconnect_time safety check
+5. **TickerManager** - Fixed logger import (`get_ticker_logger` not `get_logger`)
+
+### Configuration Updates
+- Added `DB_SQL_ECHO` for SQL debugging control
+- Added `MAX_OPEN_FIBA_AGE_CANDLES = 900` for old fiba timeout
+
+---
+
+**Document Version**: 2.0  
+**Last Updated**: 2025-01-05  
+**Status**: Phase 1-2 COMPLETED ✅, Phase 3 75% Complete, Ready for Phase 4

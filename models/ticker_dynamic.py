@@ -6,13 +6,12 @@ This data is NOT persisted to database - reconstructed from fibas on recovery.
 """
 
 from dataclasses import dataclass, field
-from collections import deque
 from typing import Deque
 import time
 
-from models.fiba import Fiba, generate_fiba_id
+from models.fiba import Fiba
 from models.candle import Candle
-from models.enums import Direction, FibaStatus
+from models.enums import TickerStatus
 
 
 @dataclass
@@ -25,37 +24,50 @@ class TickerDynamic:
 
     Both long_fiba and short_fiba ALWAYS exist (never None).
     """
-    symbol: str  # Trading pair (BTCUSDT)
-    long_fiba: Fiba  # LONG direction fiba (always exists)
-    short_fiba: Fiba  # SHORT direction fiba (always exists)
-    recent_candles: Deque[Candle]  # Stored until ACTIVE or reset
-    is_synced: bool = False  # Recovery completed?
-    last_sync_time: int = 0  # Last sync timestamp (ms)
-    processing_errors_count: int = 0  # Error counter for monitoring
+    symbol: str                           # Trading pair (BTCUSDT)
+    status: TickerStatus                  # INITIALIZING, RECOVERING, STREAMING
+    long_fiba: Fiba                       # LONG direction fiba (always exists)
+    short_fiba: Fiba                      # SHORT direction fiba (always exists)
+    recent_candles: Deque[Candle]         # Stored, not cleared (maxlen=300)
+    is_synced: bool = False               # Recovery completed?
+    last_sync_time: int = 0               # Last sync timestamp (ms)
+    processing_errors_count: int = 0      # Error counter for monitoring
     updated_at: int = field(default_factory=lambda: int(time.time() * 1000))
 
-    def add_candle(self, candle: Candle):
+    def add_or_update_candle(self, candle: Candle):
         """
-        Add candle to recent_candles
+        Add new candle or update last candle
 
-        Candles are stored until:
-        - Fiba transitions to ACTIVE
-        - Fiba is reset
+        WebSocket sends updates for the same candle (same timestamp).
+        This method handles both:
+        - New candle (different timestamp) → append
+        - Update of last candle (same timestamp) → replace
 
         Args:
-            candle: Candle to add
+            candle: Candle to add or update
         """
-        self.recent_candles.append(candle)
+        if not self.recent_candles:
+            # First candle
+            self.recent_candles.append(candle)
+        elif self.recent_candles[-1].timestamp == candle.timestamp:
+            # Update existing candle
+            self.recent_candles[-1] = candle
+        else:
+            # New candle
+            self.recent_candles.append(candle)
 
-    def clear_recent_candles(self):
+    def get_last_candle_timestamp(self) -> int:
         """
-        Clear recent_candles
+        Get timestamp of last candle in recent_candles
 
-        Called when:
-        - Fiba transitions to ACTIVE (no longer need history)
-        - Fiba is reset
+        Used by FibaUpdater to detect new candles vs updates.
+
+        Returns:
+            Timestamp of last candle, or 0 if no candles
         """
-        self.recent_candles.clear()
+        if not self.recent_candles:
+            return 0
+        return self.recent_candles[-1].timestamp
 
     def mark_synced(self):
         """
@@ -108,6 +120,7 @@ class TickerDynamic:
         """
         return {
             'symbol': self.symbol,
+            'status': self.status.value,
             'long_fiba': self.long_fiba.to_dict(),
             'short_fiba': self.short_fiba.to_dict(),
             'recent_candles_count': len(self.recent_candles),
@@ -121,6 +134,7 @@ class TickerDynamic:
         """String representation for debugging"""
         return (
             f"TickerDynamic({self.symbol} "
+            f"status={self.status.value} "
             f"LONG:{self.long_fiba.status.value} "
             f"SHORT:{self.short_fiba.status.value} "
             f"candles={len(self.recent_candles)} "

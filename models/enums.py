@@ -43,6 +43,22 @@ class FibaStatus(Enum):
     BAD_REVERSAL = "bad_reversal"  # Reversal pattern (first candle bad close)
 
 
+class BadPattern(Enum):
+    """
+    Temporary bad pattern marking during FORMING phase
+
+    Used to mark FORMING fibas that have bad patterns detected.
+    When FORMING → ACTIVE transition happens, status becomes BAD_*.
+
+    Priority: First detected pattern is kept (NONE → PATTERN, never overwritten)
+    Reset: Always NONE on new fiba creation
+    """
+    NONE = "none"  # No bad pattern detected
+    BAD_BEGIN = "bad_begin"  # Bad start pattern detected (bars=2)
+    BAD_PUMP = "bad_pump"  # Pump pattern detected (bars=1)
+    BAD_REVERSAL = "bad_reversal"  # Reversal pattern detected (bars=1)
+
+
 class ExitReason(Enum):
     """
     Reason for closing/resetting a fiba

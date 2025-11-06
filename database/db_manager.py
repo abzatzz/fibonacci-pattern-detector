@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from database.models import Base, FibaDBModel, TickerInfoDBModel
 from models.fiba import Fiba
 from models.ticker_info import TickerInfo
-from models.enums import Direction, FibaStatus, ExitReason
+from models.enums import Direction, FibaStatus, ExitReason, BadPattern
 from utils.logger import get_system_logger
 
 
@@ -28,14 +28,15 @@ class DBManager:
     """
 
     def __init__(
-            self,
-            host: str,
-            port: int,
-            user: str,
-            password: str,
-            database: str,
-            pool_size: int = 20,
-            pool_recycle: int = 3600
+        self,
+        host: str,
+        port: int,
+        user: str,
+        password: str,
+        database: str,
+        pool_size: int = 20,
+        pool_recycle: int = 3600,
+        sql_echo: bool = False
     ):
         """
         Initialize database manager
@@ -48,6 +49,7 @@ class DBManager:
             database: Database name
             pool_size: Connection pool size
             pool_recycle: Recycle connections after N seconds
+            sql_echo: Enable SQL query logging (default: False)
         """
         # Build connection string for aiomysql
         connection_string = (
@@ -60,7 +62,7 @@ class DBManager:
             connection_string,
             pool_size=pool_size,
             pool_recycle=pool_recycle,
-            echo=False  # Set to True for SQL debugging
+            echo=sql_echo  # SQL debugging from config
         )
 
         # Create session maker
@@ -81,14 +83,65 @@ class DBManager:
         """
         Create tables if they don't exist
 
-        Note: main.ticker table is managed externally and not created here.
+        Creates:
+        - fiba_tracker.fiba (if not exists)
+
+        Note:
+        - main.ticker table is managed externally and not created here
+        - Uses CREATE TABLE IF NOT EXISTS (safe to run multiple times)
         """
         try:
+            self.logger.info("Initializing database tables...")
+
             async with self.engine.begin() as conn:
+                # Create all tables defined in Base.metadata
                 await conn.run_sync(Base.metadata.create_all)
-            self.logger.info("Database tables created/verified")
+
+            # Log which tables were created/verified
+            table_names = [table.name for table in Base.metadata.sorted_tables]
+            self.logger.info(
+                f"Database initialization complete. Tables verified/created: {', '.join(table_names)}"
+            )
+
+            # Check if tables actually exist by running a simple query
+            await self._verify_tables()
+
         except SQLAlchemyError as e:
             self.logger.error(f"Failed to initialize database: {e}", exc_info=True)
+            raise
+
+    async def _verify_tables(self):
+        """
+        Verify that required tables exist and are accessible
+
+        Raises:
+            SQLAlchemyError: If tables don't exist or are not accessible
+        """
+        try:
+            async with self.session_maker() as session:
+                # Try to query fiba table (should be empty or have data)
+                result = await session.execute(
+                    select(FibaDBModel).limit(1)
+                )
+                result.scalar()
+
+                self.logger.info("Table verification: fiba_tracker.fiba ✓")
+
+                # Try to query ticker info table (external, should exist)
+                try:
+                    result = await session.execute(
+                        select(TickerInfoDBModel).limit(1)
+                    )
+                    result.scalar()
+                    self.logger.info("Table verification: main.ticker ✓")
+                except SQLAlchemyError:
+                    self.logger.warning(
+                        "Table verification: main.ticker not accessible. "
+                        "This table should be created externally."
+                    )
+
+        except SQLAlchemyError as e:
+            self.logger.error(f"Table verification failed: {e}")
             raise
 
     async def close(self):
@@ -200,10 +253,78 @@ class DBManager:
                 long_fiba = self._db_model_to_fiba(long_db_fiba) if long_db_fiba else None
                 short_fiba = self._db_model_to_fiba(short_db_fiba) if short_db_fiba else None
 
-                return (long_fiba, short_fiba)
+                return long_fiba, short_fiba
 
         except SQLAlchemyError as e:
             self.logger.error(f"Failed to load active fibas for {symbol}: {e}", exc_info=True)
+            raise
+
+    async def load_latest_fibas(self, symbol: str) -> Tuple[Optional[Fiba], Optional[Fiba]]:
+        """
+        Load latest fibas for symbol (open OR closed)
+
+        Gets the most recent fiba for each direction based on start_time,
+        regardless of whether it's still open or already closed.
+
+        This is used for smart recovery to determine the correct starting point
+        for fetching historical candles.
+
+        Args:
+            symbol: Trading pair (e.g., BTCUSDT)
+
+        Returns:
+            Tuple of (long_fiba, short_fiba)
+            Either or both can be None if not found.
+
+        Logic:
+        - Queries for fiba with MAX(start_time) for each direction
+        - Returns even if end_time is set (closed fiba)
+        - Used to determine recovery strategy
+        """
+        try:
+            async with self.session_maker() as session:
+                # Query for latest LONG fiba (by start_time)
+                long_result = await session.execute(
+                    select(FibaDBModel).where(
+                        and_(
+                            FibaDBModel.symbol == symbol,
+                            FibaDBModel.direction == Direction.LONG.value
+                        )
+                    ).order_by(FibaDBModel.start_time.desc()).limit(1)
+                )
+                long_db_fiba = long_result.scalar_one_or_none()
+
+                # Query for latest SHORT fiba (by start_time)
+                short_result = await session.execute(
+                    select(FibaDBModel).where(
+                        and_(
+                            FibaDBModel.symbol == symbol,
+                            FibaDBModel.direction == Direction.SHORT.value
+                        )
+                    ).order_by(FibaDBModel.start_time.desc()).limit(1)
+                )
+                short_db_fiba = short_result.scalar_one_or_none()
+
+                # Convert to Fiba dataclasses
+                long_fiba = self._db_model_to_fiba(long_db_fiba) if long_db_fiba else None
+                short_fiba = self._db_model_to_fiba(short_db_fiba) if short_db_fiba else None
+
+                if long_fiba:
+                    status_str = "open" if long_fiba.end_time is None else "closed"
+                    self.logger.debug(
+                        f"{symbol}: Found latest LONG fiba ({status_str}): {long_fiba.fiba_id}"
+                    )
+
+                if short_fiba:
+                    status_str = "open" if short_fiba.end_time is None else "closed"
+                    self.logger.debug(
+                        f"{symbol}: Found latest SHORT fiba ({status_str}): {short_fiba.fiba_id}"
+                    )
+
+                return long_fiba, short_fiba
+
+        except SQLAlchemyError as e:
+            self.logger.error(f"Failed to load latest fibas for {symbol}: {e}", exc_info=True)
             raise
 
     async def close_fiba(self, fiba_id: str, reason: ExitReason):
@@ -278,17 +399,21 @@ class DBManager:
     # INTERNAL HELPERS
     # =========================================================================
 
-    def _fiba_to_db_model(self, fiba: Fiba) -> FibaDBModel:
+    @staticmethod
+    def _fiba_to_db_model(fiba: Fiba) -> FibaDBModel:
         """Convert Fiba dataclass to FibaDBModel"""
         return FibaDBModel(
             fiba_id=fiba.fiba_id,
             symbol=fiba.symbol,
             direction=fiba.direction.value,
             status=fiba.status.value,
+            bad_pattern=fiba.bad_pattern.value,
             exit_reason=fiba.exit_reason.value if fiba.exit_reason else None,
             start_price=fiba.start_price,
             extremum_price=fiba.extremum_price,
             percentage=fiba.percentage,
+            current_lvl=fiba.current_lvl,
+            lowest_lvl=fiba.lowest_lvl,
             start_time=fiba.start_time,
             extremum_time=fiba.extremum_time,
             end_time=fiba.end_time,
@@ -298,17 +423,21 @@ class DBManager:
             updated_at=fiba.updated_at
         )
 
-    def _db_model_to_fiba(self, db_fiba: FibaDBModel) -> Fiba:
+    @staticmethod
+    def _db_model_to_fiba(db_fiba: FibaDBModel) -> Fiba:
         """Convert FibaDBModel to Fiba dataclass"""
         return Fiba(
             fiba_id=db_fiba.fiba_id,
             symbol=db_fiba.symbol,
             direction=Direction(db_fiba.direction),
             status=FibaStatus(db_fiba.status),
+            bad_pattern=BadPattern(db_fiba.bad_pattern),
             exit_reason=ExitReason(db_fiba.exit_reason) if db_fiba.exit_reason else None,
             start_price=db_fiba.start_price,
             extremum_price=db_fiba.extremum_price,
             percentage=db_fiba.percentage,
+            current_lvl=db_fiba.current_lvl,
+            lowest_lvl=db_fiba.lowest_lvl,
             start_time=db_fiba.start_time,
             extremum_time=db_fiba.extremum_time,
             end_time=db_fiba.end_time,

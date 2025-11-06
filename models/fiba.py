@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Optional, Dict, Any
 import time
 
-from models.enums import Direction, FibaStatus, ExitReason
+from models.enums import Direction, FibaStatus, ExitReason, BadPattern
 
 
 @dataclass
@@ -23,31 +23,34 @@ class Fiba:
     # =========================================================================
     # IDENTITY
     # =========================================================================
-    fiba_id: str  # Unique ID: SYMBOL_DIRECTION_TIMESTAMP
-    symbol: str  # Trading pair (e.g., BTCUSDT)
-    direction: Direction  # LONG or SHORT
-    status: FibaStatus  # FORMING, ACTIVE, BAD_BEGIN, BAD_PUMP, BAD_REVERSAL
+    fiba_id: str                           # Unique ID: SYMBOL_DIRECTION_TIMESTAMP
+    symbol: str                            # Trading pair (e.g., BTCUSDT)
+    direction: Direction                   # LONG or SHORT
+    status: FibaStatus                     # FORMING, ACTIVE, BAD_BEGIN, BAD_PUMP, BAD_REVERSAL
+    bad_pattern: BadPattern = BadPattern.NONE  # Temporary pattern marking during FORMING
     exit_reason: Optional[ExitReason] = None  # FORCED, RESET, TIMEOUT (when closed)
 
     # =========================================================================
     # PRICES
     # =========================================================================
-    start_price: float = 0.0  # Starting price (set once, never changes)
-    extremum_price: float = 0.0  # Peak (LONG) or Bottom (SHORT)
-    percentage: float = 0.0  # Percentage move from start to extremum
+    start_price: float = 0.0               # Starting price (set once, never changes)
+    extremum_price: float = 0.0            # Peak (LONG) or Bottom (SHORT)
+    percentage: float = 0.0                # Percentage move from start to extremum
+    current_lvl: int = 0                   # Current Fibonacci level (based on close price)
+    lowest_lvl: int = 0                    # Deepest retracement level reached (max current_lvl)
 
     # =========================================================================
     # TIMESTAMPS (milliseconds)
     # =========================================================================
-    start_time: int = 0  # When fiba started
-    extremum_time: int = 0  # When extremum was last updated
-    end_time: Optional[int] = None  # When fiba was closed (None if active)
+    start_time: int = 0                    # When fiba started
+    extremum_time: int = 0                 # When extremum was last updated
+    end_time: Optional[int] = None         # When fiba was closed (None if active)
 
     # =========================================================================
     # COUNTERS
     # =========================================================================
-    bars_count: int = 0  # Total number of candles in fiba
-    bars_since_extremum: int = 0  # Candles since extremum was updated
+    bars_count: int = 0                    # Total number of candles in fiba
+    bars_since_extremum: int = 0           # Candles since extremum was updated
 
     # =========================================================================
     # METADATA
@@ -171,10 +174,13 @@ class Fiba:
             'symbol': self.symbol,
             'direction': self.direction.value,
             'status': self.status.value,
+            'bad_pattern': self.bad_pattern.value,
             'exit_reason': self.exit_reason.value if self.exit_reason else None,
             'start_price': self.start_price,
             'extremum_price': self.extremum_price,
             'percentage': self.percentage,
+            'current_lvl': self.current_lvl,
+            'lowest_lvl': self.lowest_lvl,
             'start_time': self.start_time,
             'extremum_time': self.extremum_time,
             'end_time': self.end_time,
@@ -203,6 +209,23 @@ class Fiba:
             True if end_time is set, False otherwise
         """
         return self.end_time is not None
+
+    def set_start_from_candle(self, candle_timestamp: int):
+        """
+        Set start_time from first candle and regenerate fiba_id
+
+        This should be called when processing the first candle in a new fiba.
+        The fiba_id will be regenerated using the actual candle timestamp.
+
+        Args:
+            candle_timestamp: Timestamp of the first candle (milliseconds)
+
+        Note:
+            This is typically called in FibaUpdater when creating a new fiba
+            from the first candle in the series.
+        """
+        self.start_time = candle_timestamp
+        self.fiba_id = generate_fiba_id(self.symbol, self.direction, candle_timestamp)
 
     def __repr__(self) -> str:
         """String representation for debugging"""

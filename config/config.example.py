@@ -57,6 +57,11 @@ INITIAL_CANDLES_COUNT = 200
 # If gap > MAX_RECOVERY_CANDLES, close active fibas with TIMEOUT
 MAX_RECOVERY_CANDLES = 200
 
+# Maximum age (in candles) for open fibas during recovery
+# If open fiba is older than this, close it with TIMEOUT and fetch recent candles
+# This prevents trying to fetch too many candles (Binance limit is 1500)
+MAX_OPEN_FIBA_AGE_CANDLES = 900
+
 # =============================================================================
 # TICKER SYNCHRONIZATION
 # =============================================================================
@@ -72,6 +77,18 @@ WEBSOCKET_PORT = 8765
 # Broadcast interval (seconds)
 # Fiba updates will be sent to clients every N seconds
 BROADCAST_INTERVAL_SEC = 1
+
+# =============================================================================
+# TELEGRAM NOTIFICATIONS
+# =============================================================================
+# Get bot token from @BotFather on Telegram
+TELEGRAM_BOT_TOKEN = "your_bot_token_here"
+
+# Your Telegram chat ID (get from @userinfobot)
+TELEGRAM_CHAT_ID = "your_chat_id_here"
+
+# Enable Telegram notifications
+TELEGRAM_ENABLED = True
 
 # =============================================================================
 # REST API

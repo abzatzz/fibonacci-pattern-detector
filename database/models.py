@@ -2,6 +2,14 @@
 Fiba Tracker - Database Models
 
 SQLAlchemy ORM models for MariaDB tables.
+
+Tables created by DBManager.init_db():
+- fiba_tracker.fibas (FibaDBModel) - Created automatically
+  Stores all fibas with status != FORMING
+
+External tables (NOT created by this app):
+- main.ticker (TickerInfoDBModel) - Managed externally
+  Read-only access to active trading tickers
 """
 
 from sqlalchemy import Column, String, Float, Integer, BigInteger, Index
@@ -13,7 +21,9 @@ Base = declarative_base()
 
 class FibaDBModel(Base):
     """
-    SQLAlchemy model for fibas table
+    SQLAlchemy model for fibas table (fiba_tracker.fibas)
+
+    AUTO-CREATED on first run by DBManager.init_db()
 
     Stores all fibas with status != FORMING.
     Corresponds to models.fiba.Fiba dataclass.
@@ -31,6 +41,7 @@ class FibaDBModel(Base):
     symbol = Column(String(20), nullable=False)
     direction = Column(String(10), nullable=False)  # 'long' or 'short'
     status = Column(String(20), nullable=False)     # 'active', 'bad_begin', etc.
+    bad_pattern = Column(String(20), nullable=False, default='none')  # Bad pattern marking
     exit_reason = Column(String(20), nullable=True)  # 'forced', 'reset', 'timeout'
 
     # =========================================================================
@@ -39,6 +50,8 @@ class FibaDBModel(Base):
     start_price = Column(Float, nullable=False)
     extremum_price = Column(Float, nullable=False)
     percentage = Column(Float, nullable=False)
+    current_lvl = Column(Integer, nullable=False, default=0)  # Current Fibonacci level
+    lowest_lvl = Column(Integer, nullable=False, default=0)   # Deepest retracement level
 
     # =========================================================================
     # TIMESTAMPS (milliseconds)
