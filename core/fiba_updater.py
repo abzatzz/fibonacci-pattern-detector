@@ -85,11 +85,11 @@ class FibaUpdater:
         Returns:
             Updated TickerDynamic
         """
-        # Add or update candle in history
-        ticker_dynamic.add_or_update_candle(candle)
-
         # Get last candle timestamp for is_new_candle detection
         last_candle_ts = ticker_dynamic.get_last_candle_timestamp()
+
+        # Add or update candle in history
+        ticker_dynamic.add_or_update_candle(candle)
 
         # Process LONG direction
         new_long_fiba = await self._process_direction(

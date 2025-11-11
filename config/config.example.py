@@ -16,13 +16,16 @@ BINANCE_TESTNET = False  # Set to True for testing
 # =============================================================================
 # DATABASE CONFIGURATION (MariaDB)
 # =============================================================================
-DB_HOST = "localhost"
-DB_PORT = 3306
+DB_HOST = "51.91.27.194"
+DB_PORT = 1871
 DB_USER = "fiba_user"
 DB_PASSWORD = "your_password"
 DB_NAME = "fiba_tracker"
 DB_POOL_SIZE = 20  # Connection pool size
 DB_POOL_RECYCLE = 3600  # Recycle connections after 1 hour
+
+# SQL Debugging (set to True to log all SQL queries)
+DB_SQL_ECHO = False  # Enable for development/debugging
 
 # =============================================================================
 # FIBA DETECTION PARAMETERS
@@ -47,6 +50,12 @@ BAD_BEGIN_MULTIPLIER = 2.0
 # If single candle >= MIN_PERCENTAGE * BAD_PUMP_MULTIPLIER
 BAD_PUMP_MULTIPLIER = 2.5
 
+# Maximum bars in active fiba before timeout
+MAX_BARS_IN_FIBA = 300
+
+# Maximum bars since extremum update before consolidation reset
+MAX_BARS_SINCE_EXTREMUM = 200
+
 # =============================================================================
 # RECOVERY & INITIALIZATION
 # =============================================================================
@@ -65,8 +74,39 @@ MAX_OPEN_FIBA_AGE_CANDLES = 900
 # =============================================================================
 # TICKER SYNCHRONIZATION
 # =============================================================================
-# How often to sync with main.ticker table (hours)
-TICKER_SYNC_INTERVAL_HOURS = 1
+# Interval between ticker startups (seconds)
+# Respects Binance WebSocket connection limits (300 connections per 5 minutes)
+# 250 tickers × 1.2s = 300s = 5 minutes
+TICKER_STARTUP_INTERVAL = 1.2
+
+# How often to sync with main.ticker table (seconds)
+# Checks for added/removed tickers and syncs automatically
+TICKER_SYNC_INTERVAL = 60  # Default: 60 seconds (1 minute)
+
+# =============================================================================
+# TELEGRAM NOTIFICATIONS
+# =============================================================================
+# Enable/disable Telegram notifications
+TELEGRAM_ENABLED = True
+
+# Telegram Bot API token (get from @BotFather)
+TELEGRAM_BOT_TOKEN = "6724191196:AAEgRpLvXCpipN888abo1C49FhIzLB2K-SQ"
+
+# Chat ID where to send notifications
+# For private chat: use your user ID (e.g., "123456789")
+# For group chat: use group ID (e.g., "-1001234567890")
+# To get chat ID:
+# 1. Add bot to chat
+# 2. Send message to bot
+# 3. Visit: https://api.telegram.org/bot{TOKEN}/getUpdates
+TELEGRAM_CHAT_ID = "-1003156337411"
+
+# Rate limit for identical messages (seconds)
+# Prevents spam if same error occurs repeatedly
+TELEGRAM_RATE_LIMIT_SECONDS = 60
+
+# Maximum retry attempts for failed sends
+TELEGRAM_MAX_RETRIES = 3
 
 # =============================================================================
 # WEBSOCKET BROADCASTING
@@ -74,42 +114,24 @@ TICKER_SYNC_INTERVAL_HOURS = 1
 WEBSOCKET_HOST = "0.0.0.0"
 WEBSOCKET_PORT = 8765
 
-# Broadcast interval (seconds)
-# Fiba updates will be sent to clients every N seconds
-BROADCAST_INTERVAL_SEC = 1
-
-# =============================================================================
-# TELEGRAM NOTIFICATIONS
-# =============================================================================
-# Get bot token from @BotFather on Telegram
-TELEGRAM_BOT_TOKEN = "your_bot_token_here"
-
-# Your Telegram chat ID (get from @userinfobot)
-TELEGRAM_CHAT_ID = "your_chat_id_here"
-
-# Enable Telegram notifications
-TELEGRAM_ENABLED = True
-
 # =============================================================================
 # REST API
 # =============================================================================
 REST_API_HOST = "0.0.0.0"
 REST_API_PORT = 8000
+REST_API_PREFIX = "/api"
 
-# Enable API documentation
-API_DOCS_ENABLED = True
-
-# CORS settings (for web clients)
-CORS_ORIGINS = ["*"]  # ["http://localhost:3000"] for production
+# CORS origins (allow all by default, restrict in production)
+REST_API_CORS_ORIGINS = ["*"]
 
 # =============================================================================
-# MONITORING & METRICS
+# HEALTH CHECKER
 # =============================================================================
-# Enable Prometheus metrics
-ENABLE_METRICS = True
+# Interval for health checks (seconds)
+HEALTH_CHECK_INTERVAL = 30
 
-# Metrics endpoint port
-METRICS_PORT = 9090
+# Maximum errors in last hour before unhealthy status
+HEALTH_ERROR_THRESHOLD = 10
 
 # =============================================================================
 # LOGGING
@@ -117,30 +139,6 @@ METRICS_PORT = 9090
 # Logging level: DEBUG, INFO, WARNING, ERROR, CRITICAL
 LOG_LEVEL = "INFO"
 
-# Log file path
-LOG_FILE = "fiba_tracker.log"
-
 # Log rotation settings
 LOG_MAX_BYTES = 10_000_000  # 10 MB
 LOG_BACKUP_COUNT = 5  # Keep 5 backup files
-
-# Log format
-LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-
-# =============================================================================
-# PERFORMANCE TUNING
-# =============================================================================
-# Maximum number of tickers to process simultaneously
-MAX_CONCURRENT_TICKERS = 600
-
-# Async task timeout (seconds)
-TASK_TIMEOUT = 300  # 5 minutes
-
-# =============================================================================
-# DEVELOPMENT/DEBUG
-# =============================================================================
-# Enable debug mode (more verbose logging, detailed errors)
-DEBUG_MODE = False
-
-# Enable verbose fiba detection logging
-FIBA_DETECTION_VERBOSE = False
