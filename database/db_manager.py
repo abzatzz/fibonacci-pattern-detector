@@ -431,7 +431,7 @@ class DBManager:
             symbol=db_fiba.symbol,
             direction=Direction(db_fiba.direction),
             status=FibaStatus(db_fiba.status),
-            bad_pattern=BadPattern(db_fiba.bad_pattern),
+            bad_pattern=BadPattern(db_fiba.bad_pattern) if db_fiba.bad_pattern else None,
             exit_reason=ExitReason(db_fiba.exit_reason) if db_fiba.exit_reason else None,
             start_price=db_fiba.start_price,
             extremum_price=db_fiba.extremum_price,
