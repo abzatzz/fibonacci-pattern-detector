@@ -92,7 +92,7 @@ class BinanceStreamFactory:
 
         # Create kline socket
         # Returns AsyncContextManager
-        stream = bsm.futures_klines(symbol=symbol, interval=interval)
+        stream = bsm.futures_kline_socket(symbol=symbol, interval=interval)
 
         self.logger.debug(f"Kline stream created for {symbol}")
 

@@ -10,10 +10,10 @@ import sys
 
 # Import configuration
 try:
-    import config
+    import settings as config
 except ImportError:
-    print("ERROR: config.py not found!")
-    print("Please create config.py based on config.example.py")
+    print("ERROR: settings.py not found!")
+    print("Please create settings.py based on settings.example.py")
     sys.exit(1)
 
 from shared.application import Application

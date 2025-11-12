@@ -10,6 +10,8 @@ import logging
 import time
 import psutil
 from typing import Dict, Any, Optional, List
+from datetime import datetime, timedelta
+from sqlalchemy import text
 
 
 class HealthChecker:
@@ -40,13 +42,13 @@ class HealthChecker:
     """
 
     def __init__(
-            self,
-            ticker_manager,  # TickerManager
-            db_manager,  # DBManager
-            broadcast_manager,  # BroadcastManager
-            logger: logging.Logger,
-            check_interval: int = 30,
-            error_threshold: int = 10
+        self,
+        ticker_manager,  # TickerManager
+        db_manager,  # DBManager
+        broadcast_manager,  # BroadcastManager
+        logger: logging.Logger,
+        check_interval: int = 30,
+        error_threshold: int = 10
     ):
         """
         Initialize health checker
@@ -188,10 +190,10 @@ class HealthChecker:
     # =========================================================================
 
     def record_error(
-            self,
-            error_type: str,
-            message: str,
-            details: Optional[Dict[str, Any]] = None
+        self,
+        error_type: str,
+        message: str,
+        details: Optional[Dict[str, Any]] = None
     ):
         """
         Record error for health tracking
@@ -279,7 +281,7 @@ class HealthChecker:
             # Check if database is accessible
             async with self.db_manager.session_maker() as session:
                 # Simple query to test connection
-                await session.execute("SELECT 1")
+                await session.execute(text("SELECT 1"))
 
             # Get pool statistics (if available)
             pool_size = getattr(self.db_manager.engine.pool, 'size', lambda: 0)()
@@ -384,10 +386,10 @@ class HealthChecker:
         }
 
     def _calculate_health(
-            self,
-            ticker_metrics: Dict[str, Any],
-            db_metrics: Dict[str, Any],
-            error_metrics: Dict[str, Any]
+        self,
+        ticker_metrics: Dict[str, Any],
+        db_metrics: Dict[str, Any],
+        error_metrics: Dict[str, Any]
     ) -> bool:
         """
         Calculate overall health status
@@ -401,9 +403,9 @@ class HealthChecker:
             True if system is healthy
         """
         return (
-                ticker_metrics.get('healthy', False) and
-                db_metrics.get('healthy', False) and
-                error_metrics.get('healthy', False)
+            ticker_metrics.get('healthy', False) and
+            db_metrics.get('healthy', False) and
+            error_metrics.get('healthy', False)
         )
 
     # =========================================================================

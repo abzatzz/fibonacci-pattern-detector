@@ -6,6 +6,7 @@ Async database operations for MariaDB using SQLAlchemy.
 
 import time
 from typing import List, Optional, Tuple
+from urllib.parse import quote_plus
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy import select, update, and_
 from sqlalchemy.exc import SQLAlchemyError
@@ -45,15 +46,18 @@ class DBManager:
             host: Database host
             port: Database port
             user: Database user
-            password: Database password
+            password: Database password (can contain special characters)
             database: Database name
             pool_size: Connection pool size
             pool_recycle: Recycle connections after N seconds
             sql_echo: Enable SQL query logging (default: False)
         """
+        # URL-encode password to handle special characters (like @, &, ^, etc.)
+        encoded_password = quote_plus(password)
+
         # Build connection string for aiomysql
         connection_string = (
-            f"mysql+aiomysql://{user}:{password}@{host}:{port}/{database}"
+            f"mysql+aiomysql://{user}:{encoded_password}@{host}:{port}/{database}"
             f"?charset=utf8mb4"
         )
 
@@ -253,7 +257,7 @@ class DBManager:
                 long_fiba = self._db_model_to_fiba(long_db_fiba) if long_db_fiba else None
                 short_fiba = self._db_model_to_fiba(short_db_fiba) if short_db_fiba else None
 
-                return long_fiba, short_fiba
+                return (long_fiba, short_fiba)
 
         except SQLAlchemyError as e:
             self.logger.error(f"Failed to load active fibas for {symbol}: {e}", exc_info=True)
@@ -321,7 +325,7 @@ class DBManager:
                         f"{symbol}: Found latest SHORT fiba ({status_str}): {short_fiba.fiba_id}"
                     )
 
-                return long_fiba, short_fiba
+                return (long_fiba, short_fiba)
 
         except SQLAlchemyError as e:
             self.logger.error(f"Failed to load latest fibas for {symbol}: {e}", exc_info=True)
@@ -399,8 +403,7 @@ class DBManager:
     # INTERNAL HELPERS
     # =========================================================================
 
-    @staticmethod
-    def _fiba_to_db_model(fiba: Fiba) -> FibaDBModel:
+    def _fiba_to_db_model(self, fiba: Fiba) -> FibaDBModel:
         """Convert Fiba dataclass to FibaDBModel"""
         return FibaDBModel(
             fiba_id=fiba.fiba_id,
@@ -423,8 +426,7 @@ class DBManager:
             updated_at=fiba.updated_at
         )
 
-    @staticmethod
-    def _db_model_to_fiba(db_fiba: FibaDBModel) -> Fiba:
+    def _db_model_to_fiba(self, db_fiba: FibaDBModel) -> Fiba:
         """Convert FibaDBModel to Fiba dataclass"""
         return Fiba(
             fiba_id=db_fiba.fiba_id,

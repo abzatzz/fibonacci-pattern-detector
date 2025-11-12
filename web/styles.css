@@ -1,0 +1,493 @@
+/* ========================================================================
+   Fiba Tracker Dashboard - Styles
+   Modern dark theme with smooth animations
+   ======================================================================== */
+
+:root {
+    /* Colors */
+    --bg-primary: #0f1419;
+    --bg-secondary: #1a1f29;
+    --bg-tertiary: #252d3a;
+    --border-color: #2d3748;
+
+    --text-primary: #e2e8f0;
+    --text-secondary: #a0aec0;
+    --text-muted: #718096;
+
+    --color-success: #48bb78;
+    --color-warning: #ed8936;
+    --color-danger: #f56565;
+    --color-info: #4299e1;
+    --color-purple: #9f7aea;
+
+    /* Status Colors */
+    --status-forming: #4299e1;
+    --status-active: #48bb78;
+    --status-bad-begin: #ed8936;
+    --status-bad-pump: #f56565;
+    --status-timeout: #718096;
+
+    /* Spacing */
+    --spacing-xs: 4px;
+    --spacing-sm: 8px;
+    --spacing-md: 16px;
+    --spacing-lg: 24px;
+    --spacing-xl: 32px;
+
+    /* Border Radius */
+    --radius-sm: 4px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+
+    /* Shadows */
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 4px 6px rgba(0, 0, 0, 0.4);
+    --shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.5);
+}
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    line-height: 1.6;
+    overflow-x: hidden;
+}
+
+.container {
+    max-width: 1600px;
+    margin: 0 auto;
+    padding: var(--spacing-lg);
+}
+
+/* ========================================================================
+   Header
+   ======================================================================== */
+
+.header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: var(--spacing-lg);
+    background: var(--bg-secondary);
+    border-radius: var(--radius-lg);
+    margin-bottom: var(--spacing-lg);
+    box-shadow: var(--shadow-md);
+}
+
+.header h1 {
+    font-size: 28px;
+    font-weight: 700;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+}
+
+.connection-status {
+    display: flex;
+    gap: var(--spacing-md);
+    align-items: center;
+}
+
+#ws-status {
+    padding: var(--spacing-sm) var(--spacing-md);
+    border-radius: var(--radius-md);
+    font-weight: 600;
+    font-size: 14px;
+    transition: all 0.3s ease;
+}
+
+.status-connected {
+    background: rgba(72, 187, 120, 0.2);
+    color: var(--color-success);
+    border: 1px solid var(--color-success);
+}
+
+.status-disconnected {
+    background: rgba(245, 101, 101, 0.2);
+    color: var(--color-danger);
+    border: 1px solid var(--color-danger);
+}
+
+#ticker-count {
+    padding: var(--spacing-sm) var(--spacing-md);
+    background: var(--bg-tertiary);
+    border-radius: var(--radius-md);
+    font-weight: 600;
+    font-size: 14px;
+}
+
+/* ========================================================================
+   Controls
+   ======================================================================== */
+
+.controls {
+    display: flex;
+    gap: var(--spacing-md);
+    margin-bottom: var(--spacing-lg);
+}
+
+button {
+    padding: var(--spacing-sm) var(--spacing-md);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    cursor: pointer;
+    font-weight: 600;
+    transition: all 0.2s ease;
+}
+
+button:hover {
+    background: var(--bg-tertiary);
+    border-color: var(--color-info);
+    transform: translateY(-1px);
+}
+
+button:active {
+    transform: translateY(0);
+}
+
+#search {
+    flex: 1;
+    padding: var(--spacing-sm) var(--spacing-md);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    font-size: 14px;
+}
+
+#search:focus {
+    outline: none;
+    border-color: var(--color-info);
+}
+
+/* ========================================================================
+   Tickers Container
+   ======================================================================== */
+
+.tickers-container {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-md);
+}
+
+/* ========================================================================
+   Ticker Card
+   ======================================================================== */
+
+.ticker-card {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    transition: all 0.3s ease;
+}
+
+.ticker-card:hover {
+    border-color: var(--color-info);
+    box-shadow: var(--shadow-lg);
+}
+
+/* Main Row */
+.ticker-main {
+    display: grid;
+    grid-template-columns: 200px 1fr 1fr 40px;
+    gap: var(--spacing-md);
+    padding: var(--spacing-md);
+    cursor: pointer;
+    transition: background 0.2s ease;
+}
+
+.ticker-main:hover {
+    background: var(--bg-tertiary);
+}
+
+.ticker-symbol {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+}
+
+.ticker-symbol::before {
+    content: '📊';
+    margin-right: var(--spacing-sm);
+}
+
+/* Fiba Summary */
+.fiba-summary {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs);
+}
+
+.fiba-direction {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: var(--spacing-xs);
+}
+
+.fiba-direction.long {
+    color: var(--color-success);
+}
+
+.fiba-direction.short {
+    color: var(--color-danger);
+}
+
+.fiba-status-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+
+.status-forming {
+    background: rgba(66, 153, 225, 0.2);
+    color: var(--status-forming);
+}
+
+.status-active {
+    background: rgba(72, 187, 120, 0.2);
+    color: var(--status-active);
+}
+
+.status-bad_begin {
+    background: rgba(237, 137, 54, 0.2);
+    color: var(--status-bad-begin);
+}
+
+.status-bad_pump {
+    background: rgba(245, 101, 101, 0.2);
+    color: var(--status-bad-pump);
+}
+
+.status-timeout {
+    background: rgba(113, 128, 150, 0.2);
+    color: var(--status-timeout);
+}
+
+.fiba-info {
+    display: flex;
+    gap: var(--spacing-md);
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.fiba-percentage {
+    font-weight: 700;
+    font-size: 16px;
+}
+
+.fiba-percentage.positive {
+    color: var(--color-success);
+}
+
+.fiba-percentage.negative {
+    color: var(--color-danger);
+}
+
+/* Expand Button */
+.expand-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+    color: var(--text-muted);
+    transition: transform 0.3s ease;
+}
+
+.expand-btn.expanded {
+    transform: rotate(90deg);
+}
+
+/* ========================================================================
+   Ticker Details (Expanded)
+   ======================================================================== */
+
+.ticker-details {
+    max-height: 0;
+    overflow: hidden;
+    transition: max-height 0.3s ease;
+    background: var(--bg-tertiary);
+}
+
+.ticker-details.expanded {
+    max-height: 1000px;
+    border-top: 1px solid var(--border-color);
+}
+
+.ticker-details-content {
+    padding: var(--spacing-lg);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--spacing-lg);
+}
+
+/* Fiba Detail Card */
+.fiba-detail {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    padding: var(--spacing-md);
+}
+
+.fiba-detail-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: var(--spacing-md);
+    padding-bottom: var(--spacing-sm);
+    border-bottom: 1px solid var(--border-color);
+}
+
+.fiba-detail-title {
+    font-size: 14px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.fiba-detail-title.long {
+    color: var(--color-success);
+}
+
+.fiba-detail-title.short {
+    color: var(--color-danger);
+}
+
+.fiba-detail-body {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--spacing-md);
+}
+
+.detail-item {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs);
+}
+
+.detail-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    font-weight: 600;
+    letter-spacing: 0.5px;
+}
+
+.detail-value {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.detail-value.price {
+    font-family: 'Monaco', 'Courier New', monospace;
+    color: var(--color-info);
+}
+
+.detail-value.time {
+    font-family: 'Monaco', 'Courier New', monospace;
+    color: var(--text-secondary);
+}
+
+/* ========================================================================
+   Footer
+   ======================================================================== */
+
+.footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: var(--spacing-md);
+    margin-top: var(--spacing-lg);
+    background: var(--bg-secondary);
+    border-radius: var(--radius-md);
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.footer span {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+/* ========================================================================
+   Animations
+   ======================================================================== */
+
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(-10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.ticker-card {
+    animation: fadeIn 0.3s ease;
+}
+
+@keyframes pulse {
+    0%, 100% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.5;
+    }
+}
+
+.ticker-card.updated {
+    animation: pulse 0.5s ease;
+}
+
+/* ========================================================================
+   Responsive
+   ======================================================================== */
+
+@media (max-width: 1024px) {
+    .ticker-main {
+        grid-template-columns: 150px 1fr 1fr 40px;
+    }
+
+    .ticker-details-content {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 768px) {
+    .header {
+        flex-direction: column;
+        gap: var(--spacing-md);
+    }
+
+    .ticker-main {
+        grid-template-columns: 1fr;
+        gap: var(--spacing-sm);
+    }
+
+    .fiba-summary {
+        grid-column: 1;
+    }
+
+    .fiba-detail-body {
+        grid-template-columns: 1fr;
+    }
+}

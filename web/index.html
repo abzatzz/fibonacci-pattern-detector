@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fiba Tracker - Live Dashboard</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <header class="header">
+            <h1>🚀 Fiba Tracker - Live Dashboard</h1>
+            <div class="connection-status">
+                <span id="ws-status" class="status-disconnected">Disconnected</span>
+                <span id="ticker-count">0 Tickers</span>
+            </div>
+        </header>
+
+        <!-- Controls -->
+        <div class="controls">
+            <button id="expand-all">Expand All</button>
+            <button id="collapse-all">Collapse All</button>
+            <input type="text" id="search" placeholder="Search ticker...">
+        </div>
+
+        <!-- Tickers Grid -->
+        <div id="tickers-container" class="tickers-container">
+            <!-- Tickers will be added here dynamically -->
+        </div>
+
+        <!-- Footer -->
+        <footer class="footer">
+            <div>Last Update: <span id="last-update">-</span></div>
+            <div>Messages Received: <span id="message-count">0</span></div>
+        </footer>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
