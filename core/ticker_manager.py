@@ -7,11 +7,12 @@ Handles creation, startup, shutdown, and global operations.
 
 import asyncio
 import logging
-from typing import Dict, Optional, List, Callable
+import time
+from typing import Dict, Optional, List, Callable, Any
 
 from models.ticker_info import TickerInfo
 from models.ticker_dynamic import TickerDynamic
-from models.enums import Direction
+from models.enums import Direction, TickerStatus
 from core.ticker_task import TickerTask
 from core.ticker_recoverer import TickerRecoverer
 from core.fiba_updater import FibaUpdater
@@ -50,10 +51,11 @@ class TickerManager:
         db_manager: DBManager,
         historical_loader: HistoricalDataLoader,
         stream_factory: BinanceStreamFactory,
-        broadcast_callback: Callable,
+        broadcast_callback: Optional[Callable],
         telegram_notifier,  # TelegramNotifier
         logger: logging.Logger,
         startup_interval: float = 1.2,
+        detailed_candle_logging: bool = False,
         initial_candles_count: int = 200,
         max_recovery_candles: int = 200,
         max_open_fiba_age_candles: int = 900,
@@ -98,6 +100,7 @@ class TickerManager:
         self.telegram_notifier = telegram_notifier
         self.logger = logger
         self.startup_interval = startup_interval
+        self.detailed_candle_logging = detailed_candle_logging
 
         # Store fiba detection parameters
         self.initial_candles_count = initial_candles_count
@@ -298,6 +301,7 @@ class TickerManager:
         fiba_updater = FibaUpdater(
             logger=ticker_logger,
             db_manager=self.db_manager,
+            detailed_logging=self.detailed_candle_logging,
             min_percentage_for_active=self.min_percentage_for_active,
             min_bars_for_active=self.min_bars_for_active,
             forming_level=self.forming_level,
@@ -357,6 +361,42 @@ class TickerManager:
                 states[symbol] = state
 
         return states
+
+    def get_snapshot_for_broadcast(self) -> List[Dict[str, Any]]:
+        """
+        Get snapshot of all tickers for WebSocket broadcast
+
+        Returns snapshot in format ready for clients:
+        [
+            {
+                'symbol': 'BTCUSDT',
+                'status': 'streaming',
+                'long_fiba': {...},
+                'short_fiba': {...}
+            },
+            ...
+        ]
+
+        Returns:
+            List of ticker snapshots
+        """
+        snapshot = []
+
+        for symbol, ticker_task in self.tickers.items():
+            state = ticker_task.get_state()
+
+            # Only include tickers in STREAMING status with valid state
+            if state and state.status == TickerStatus.STREAMING:
+                snapshot.append({
+                    'type': 'ticker_update',
+                    'symbol': symbol,
+                    'status': state.status.value,
+                    'timestamp': int(time.time() * 1000),
+                    'long_fiba': state.long_fiba.to_dict(),
+                    'short_fiba': state.short_fiba.to_dict()
+                })
+
+        return snapshot
 
     def get_running_tickers(self) -> List[str]:
         """

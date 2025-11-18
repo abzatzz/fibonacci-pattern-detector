@@ -6,9 +6,11 @@ Simple implementation without queueing - concurrency controlled by caller.
 """
 
 import logging
+import time
 from typing import List
 
 from models.candle import Candle
+from utils.time_utils import format_bar_time
 
 
 class HistoricalDataLoader:
@@ -130,15 +132,15 @@ class HistoricalDataLoader:
             If period is too long (> max_candles), fetches only recent max_candles.
         """
         try:
-            self.logger.debug(
-                f"Fetching candles for {symbol} since {start_time}"
+            self.logger.info(
+                f"Fetching candles for {symbol} since {format_bar_time(start_time)} : {start_time}"
             )
 
             # Make request with startTime parameter
             response = await self.binance_client.futures_klines(
                 symbol=symbol,
                 interval=interval,
-                start_time=start_time
+                limit=max_candles
             )
 
             # Parse response

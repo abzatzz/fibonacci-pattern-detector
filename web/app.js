@@ -14,6 +14,7 @@
 
 const WS_URL = 'ws://localhost:8765';
 const RECONNECT_INTERVAL = 3000; // 3 seconds
+const UPDATE_AGE_INTERVAL = 1000; // Update "X seconds ago" every second
 
 // ============================================================================
 // STATE
@@ -25,7 +26,8 @@ const state = {
     tickers: new Map(), // symbol -> ticker data
     messageCount: 0,
     expandedTickers: new Set(),
-    reconnectTimeout: null
+    reconnectTimeout: null,
+    updateAgeInterval: null
 };
 
 // ============================================================================
@@ -71,6 +73,27 @@ function connectWebSocket() {
 // MESSAGE HANDLING
 // ============================================================================
 
+function hasDataChanged(oldFiba, newFiba) {
+    /**
+     * Check if fiba data actually changed (not just timestamp update)
+     *
+     * Compare key fields that matter for display:
+     * - status
+     * - percentage
+     * - current_lvl
+     * - bars_count
+     */
+    if (!oldFiba) return true;  // New fiba
+
+    return (
+        oldFiba.status !== newFiba.status ||
+        oldFiba.percentage !== newFiba.percentage ||
+        oldFiba.current_lvl !== newFiba.current_lvl ||
+        oldFiba.bars_count !== newFiba.bars_count ||
+        oldFiba.lowest_lvl !== newFiba.lowest_lvl
+    );
+}
+
 function handleMessage(message) {
     state.messageCount++;
     updateMessageCount();
@@ -79,6 +102,9 @@ function handleMessage(message) {
     console.log('Received:', message.type, message);
 
     switch (message.type) {
+        case 'snapshot':
+            handleSnapshot(message);
+            break;
         case 'ticker_update':
             handleTickerUpdate(message);
             break;
@@ -93,8 +119,44 @@ function handleMessage(message) {
     }
 }
 
+function handleSnapshot(message) {
+    const { tickers } = message;
+
+    console.log(`Received snapshot with ${tickers.length} tickers`);
+
+    // Process each ticker in snapshot
+    tickers.forEach(ticker => {
+        const { symbol, long_fiba, short_fiba } = ticker;
+
+        // Check if data changed
+        const existingTicker = state.tickers.get(symbol);
+        const hasChanged = !existingTicker ||
+            hasDataChanged(existingTicker.long_fiba, long_fiba) ||
+            hasDataChanged(existingTicker.short_fiba, short_fiba);
+
+        // Update or create ticker
+        state.tickers.set(symbol, {
+            symbol,
+            long_fiba,
+            short_fiba,
+            lastUpdate: Date.now()
+        });
+
+        // Render ticker (pass hasChanged flag)
+        renderTicker(symbol, hasChanged);
+    });
+
+    updateTickerCount();
+}
+
 function handleTickerUpdate(message) {
     const { symbol, long_fiba, short_fiba } = message;
+
+    // Check if data actually changed
+    const existingTicker = state.tickers.get(symbol);
+    const hasChanged = !existingTicker ||
+        hasDataChanged(existingTicker.long_fiba, long_fiba) ||
+        hasDataChanged(existingTicker.short_fiba, short_fiba);
 
     // Update or create ticker
     state.tickers.set(symbol, {
@@ -104,8 +166,8 @@ function handleTickerUpdate(message) {
         lastUpdate: Date.now()
     });
 
-    // Render ticker
-    renderTicker(symbol);
+    // Render ticker (pass hasChanged flag)
+    renderTicker(symbol, hasChanged);
     updateTickerCount();
 }
 
@@ -125,7 +187,7 @@ function handleSystemEvent(message) {
 // RENDERING
 // ============================================================================
 
-function renderTicker(symbol) {
+function renderTicker(symbol, hasChanged = false) {
     const ticker = state.tickers.get(symbol);
     if (!ticker) return;
 
@@ -141,9 +203,25 @@ function renderTicker(symbol) {
     // Update card content
     updateTickerCard(card, ticker);
 
-    // Flash animation
-    card.classList.add('updated');
-    setTimeout(() => card.classList.remove('updated'), 500);
+    // Animate indicator dot ONLY if data actually changed
+    if (hasChanged) {
+        const indicator = document.getElementById(`${symbol}-indicator`);
+        if (indicator) {
+            // Remove existing animation class
+            indicator.classList.remove('pulse');
+
+            // Force reflow to restart animation
+            void indicator.offsetWidth;
+
+            // Add animation class
+            indicator.classList.add('pulse');
+
+            // Remove class after animation completes
+            setTimeout(() => {
+                indicator.classList.remove('pulse');
+            }, 2000);
+        }
+    }
 }
 
 function createTickerCard(symbol) {
@@ -153,7 +231,13 @@ function createTickerCard(symbol) {
 
     card.innerHTML = `
         <div class="ticker-main" onclick="toggleExpand('${symbol}')">
-            <div class="ticker-symbol">${symbol}</div>
+            <div class="ticker-header">
+                <div class="ticker-symbol">
+                    <span class="update-indicator" id="${symbol}-indicator"></span>
+                    ${symbol}
+                </div>
+                <div class="ticker-update-age" id="${symbol}-update-age">-</div>
+            </div>
             
             <!-- LONG Fiba Summary -->
             <div class="fiba-summary" id="${symbol}-long-summary">
@@ -214,6 +298,9 @@ function updateTickerCard(card, ticker) {
 
     // Update SHORT details
     updateFibaDetail(`${symbol}-short-detail`, short_fiba);
+
+    // Update "last update" age
+    updateTickerAge(symbol);
 }
 
 function updateFibaSummary(elementId, fiba, direction) {
@@ -225,13 +312,13 @@ function updateFibaSummary(elementId, fiba, direction) {
     element.innerHTML = `
         ${directionLabel.outerHTML}
         <div>
-            <span class="fiba-status-badge status-${fiba.status}">${fiba.status}</span>
+            <span class="fiba-status-badge status-${fiba.status.toLowerCase()}">${fiba.status.toUpperCase()}</span>
         </div>
         <div class="fiba-info">
             <span class="fiba-percentage ${fiba.percentage >= 0 ? 'positive' : 'negative'}">
                 ${fiba.percentage.toFixed(2)}%
             </span>
-            <span>${formatTime(fiba.start_time)}</span>
+            <span>${formatTimeShort(fiba.start_time)}</span>
             <span>${fiba.bars_count} bars</span>
         </div>
     `;
@@ -250,7 +337,7 @@ function updateFibaDetail(elementId, fiba) {
         <div class="detail-item">
             <div class="detail-label">Status</div>
             <div class="detail-value">
-                <span class="fiba-status-badge status-${fiba.status}">${fiba.status}</span>
+                <span class="fiba-status-badge status-${fiba.status.toLowerCase()}">${fiba.status.toUpperCase()}</span>
             </div>
         </div>
         
@@ -293,12 +380,12 @@ function updateFibaDetail(elementId, fiba) {
         
         <div class="detail-item">
             <div class="detail-label">Start Time</div>
-            <div class="detail-value time">${formatDateTime(fiba.start_time)}</div>
+            <div class="detail-value time">${formatDateTimeFull(fiba.start_time)}</div>
         </div>
         
         <div class="detail-item">
             <div class="detail-label">Extremum Time</div>
-            <div class="detail-value time">${formatDateTime(fiba.extremum_time)}</div>
+            <div class="detail-value time">${formatDateTimeFull(fiba.extremum_time)}</div>
         </div>
         
         <div class="detail-item">
@@ -316,7 +403,7 @@ function updateFibaDetail(elementId, fiba) {
         ${fiba.end_time ? `
         <div class="detail-item">
             <div class="detail-label">End Time</div>
-            <div class="detail-value time">${formatDateTime(fiba.end_time)}</div>
+            <div class="detail-value time">${formatDateTimeFull(fiba.end_time)}</div>
         </div>
         ` : ''}
     `;
@@ -379,6 +466,41 @@ function searchTickers(query) {
 }
 
 // ============================================================================
+// UPDATE AGE TRACKING
+// ============================================================================
+
+function updateTickerAge(symbol) {
+    const ticker = state.tickers.get(symbol);
+    if (!ticker) return;
+
+    const ageElement = document.getElementById(`${symbol}-update-age`);
+    if (!ageElement) return;
+
+    const ageSeconds = Math.floor((Date.now() - ticker.lastUpdate) / 1000);
+    ageElement.textContent = formatUpdateAge(ageSeconds);
+}
+
+function updateAllTickerAges() {
+    state.tickers.forEach((_, symbol) => {
+        updateTickerAge(symbol);
+    });
+}
+
+function startUpdateAgeTimer() {
+    // Update all ticker ages every second
+    state.updateAgeInterval = setInterval(() => {
+        updateAllTickerAges();
+    }, UPDATE_AGE_INTERVAL);
+}
+
+function stopUpdateAgeTimer() {
+    if (state.updateAgeInterval) {
+        clearInterval(state.updateAgeInterval);
+        state.updateAgeInterval = null;
+    }
+}
+
+// ============================================================================
 // UI UPDATES
 // ============================================================================
 
@@ -409,26 +531,53 @@ function updateLastUpdate() {
 }
 
 // ============================================================================
-// UTILITIES
+// UTILITIES - TIME FORMATTING
 // ============================================================================
 
-function formatTime(timestamp) {
-    const date = new Date(timestamp);
-    return date.toLocaleTimeString('en-US', {
-        hour: '2-digit',
-        minute: '2-digit'
-    });
+function formatUpdateAge(seconds) {
+    if (seconds < 60) {
+        return `${seconds}s ago`;
+    }
+
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) {
+        return `${minutes}m ago`;
+    }
+
+    const hours = Math.floor(minutes / 60);
+    return `${hours}h ago`;
 }
 
-function formatDateTime(timestamp) {
+function formatTimeShort(timestamp) {
+    // Format: "13 ноя 10:30" (UTC, 24-hour)
     const date = new Date(timestamp);
-    return date.toLocaleString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit'
-    });
+
+    const months = ['янв', 'фев', 'мар', 'апр', 'май', 'июн',
+                    'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+
+    const day = date.getUTCDate();
+    const month = months[date.getUTCMonth()];
+    const hours = String(date.getUTCHours()).padStart(2, '0');
+    const minutes = String(date.getUTCMinutes()).padStart(2, '0');
+
+    return `${day} ${month} ${hours}:${minutes}`;
+}
+
+function formatDateTimeFull(timestamp) {
+    // Format: "13 ноя 2024 10:30:45" (UTC, 24-hour)
+    const date = new Date(timestamp);
+
+    const months = ['янв', 'фев', 'мар', 'апр', 'май', 'июн',
+                    'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+
+    const day = date.getUTCDate();
+    const month = months[date.getUTCMonth()];
+    const year = date.getUTCFullYear();
+    const hours = String(date.getUTCHours()).padStart(2, '0');
+    const minutes = String(date.getUTCMinutes()).padStart(2, '0');
+    const seconds = String(date.getUTCSeconds()).padStart(2, '0');
+
+    return `${day} ${month} ${year} ${hours}:${minutes}:${seconds}`;
 }
 
 // ============================================================================
@@ -439,6 +588,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Connect WebSocket
     connectWebSocket();
 
+    // Start update age timer
+    startUpdateAgeTimer();
+
     // Button handlers
     document.getElementById('expand-all').onclick = expandAll;
     document.getElementById('collapse-all').onclick = collapseAll;
@@ -447,6 +599,14 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('search').oninput = (e) => {
         searchTickers(e.target.value);
     };
+});
+
+// Cleanup on page unload
+window.addEventListener('beforeunload', () => {
+    stopUpdateAgeTimer();
+    if (state.ws) {
+        state.ws.close();
+    }
 });
 
 // ============================================================================

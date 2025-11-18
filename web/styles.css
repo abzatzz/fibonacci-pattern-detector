@@ -1,6 +1,6 @@
 /* ========================================================================
    Fiba Tracker Dashboard - Styles
-   Modern dark theme with smooth animations
+   Modern dark theme with prominent status badges
    ======================================================================== */
 
 :root {
@@ -20,12 +20,24 @@
     --color-info: #4299e1;
     --color-purple: #9f7aea;
 
-    /* Status Colors */
-    --status-forming: #4299e1;
-    --status-active: #48bb78;
-    --status-bad-begin: #ed8936;
-    --status-bad-pump: #f56565;
-    --status-timeout: #718096;
+    /* Status Colors - More prominent */
+    --status-forming-bg: #3182ce;
+    --status-forming-text: #ffffff;
+
+    --status-active-bg: #38a169;
+    --status-active-text: #ffffff;
+
+    --status-bad-begin-bg: #dd6b20;
+    --status-bad-begin-text: #ffffff;
+
+    --status-bad-pump-bg: #e53e3e;
+    --status-bad-pump-text: #ffffff;
+
+    --status-bad-reversal-bg: #d69e2e;
+    --status-bad-reversal-text: #ffffff;
+
+    --status-timeout-bg: #4a5568;
+    --status-timeout-text: #ffffff;
 
     /* Spacing */
     --spacing-xs: 4px;
@@ -210,6 +222,13 @@ button:active {
     background: var(--bg-tertiary);
 }
 
+/* Ticker Header (Symbol + Update Age) */
+.ticker-header {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs);
+}
+
 .ticker-symbol {
     font-size: 18px;
     font-weight: 700;
@@ -218,9 +237,45 @@ button:active {
     align-items: center;
 }
 
-.ticker-symbol::before {
-    content: '📊';
-    margin-right: var(--spacing-sm);
+/* Update Indicator Dot */
+.update-indicator {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: transparent;
+    margin-right: 10px;
+    transition: background 0.3s ease, box-shadow 0.3s ease;
+}
+
+/* Pulse animation when updated */
+.update-indicator.pulse {
+    background: var(--color-success);
+    box-shadow: 0 0 8px var(--color-success);
+    animation: indicator-fade 2s ease forwards;
+}
+
+@keyframes indicator-fade {
+    0% {
+        opacity: 1;
+        transform: scale(1);
+    }
+    50% {
+        opacity: 1;
+        transform: scale(1.2);
+    }
+    100% {
+        opacity: 0;
+        transform: scale(1);
+        background: transparent;
+        box-shadow: none;
+    }
+}
+
+.ticker-update-age {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: 'Monaco', 'Courier New', monospace;
 }
 
 /* Fiba Summary */
@@ -246,39 +301,54 @@ button:active {
     color: var(--color-danger);
 }
 
+/* ========================================================================
+   STATUS BADGES - PROMINENT STYLE (like screenshot)
+   ======================================================================== */
+
 .fiba-status-badge {
     display: inline-block;
-    padding: 2px 8px;
-    border-radius: var(--radius-sm);
-    font-size: 11px;
-    font-weight: 600;
+    padding: 4px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 700;
     text-transform: uppercase;
+    letter-spacing: 0.5px;
+    text-align: center;
+    min-width: 100px;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
 }
 
 .status-forming {
-    background: rgba(66, 153, 225, 0.2);
-    color: var(--status-forming);
+    background: var(--status-forming-bg);
+    color: var(--status-forming-text);
 }
 
 .status-active {
-    background: rgba(72, 187, 120, 0.2);
-    color: var(--status-active);
+    background: var(--status-active-bg);
+    color: var(--status-active-text);
 }
 
 .status-bad_begin {
-    background: rgba(237, 137, 54, 0.2);
-    color: var(--status-bad-begin);
+    background: var(--status-bad-begin-bg);
+    color: var(--status-bad-begin-text);
 }
 
 .status-bad_pump {
-    background: rgba(245, 101, 101, 0.2);
-    color: var(--status-bad-pump);
+    background: var(--status-bad-pump-bg);
+    color: var(--status-bad-pump-text);
+}
+
+.status-bad_reversal {
+    background: var(--status-bad-reversal-bg);
+    color: var(--status-bad-reversal-text);
 }
 
 .status-timeout {
-    background: rgba(113, 128, 150, 0.2);
-    color: var(--status-timeout);
+    background: var(--status-timeout-bg);
+    color: var(--status-timeout-text);
 }
+
+/* ======================================================================== */
 
 .fiba-info {
     display: flex;
@@ -405,6 +475,14 @@ button:active {
     color: var(--text-secondary);
 }
 
+.detail-value.positive {
+    color: var(--color-success);
+}
+
+.detail-value.negative {
+    color: var(--color-danger);
+}
+
 /* ========================================================================
    Footer
    ======================================================================== */
@@ -445,19 +523,6 @@ button:active {
     animation: fadeIn 0.3s ease;
 }
 
-@keyframes pulse {
-    0%, 100% {
-        opacity: 1;
-    }
-    50% {
-        opacity: 0.5;
-    }
-}
-
-.ticker-card.updated {
-    animation: pulse 0.5s ease;
-}
-
 /* ========================================================================
    Responsive
    ======================================================================== */
@@ -489,5 +554,10 @@ button:active {
 
     .fiba-detail-body {
         grid-template-columns: 1fr;
+    }
+
+    .fiba-status-badge {
+        min-width: 80px;
+        font-size: 11px;
     }
 }

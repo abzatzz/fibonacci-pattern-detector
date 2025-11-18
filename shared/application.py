@@ -239,8 +239,8 @@ class Application:
         3. Historical Data Loader (shared)
         4. Stream Factory (shared)
         5. Telegram Notifier (shared)
-        6. Broadcast Manager (service)
-        7. Ticker Manager (core)
+        6. Ticker Manager (core) ← MOVED UP!
+        7. Broadcast Manager (service) ← WITH SNAPSHOT CALLBACK!
         8. Ticker Synchronizer (coordination)
         9. Health Checker (monitoring)
         10. REST API Service (interface)
@@ -280,7 +280,7 @@ class Application:
         )
         self.logger.info("✓ BinanceStreamFactory initialized")
 
-        # 4. Telegram Notifier
+        # 5. Telegram Notifier
         self.telegram_notifier = TelegramNotifier(
             bot_token=self.config.TELEGRAM_BOT_TOKEN,
             chat_id=self.config.TELEGRAM_CHAT_ID,
@@ -291,23 +291,18 @@ class Application:
         )
         self.logger.info("✓ TelegramNotifier initialized")
 
-        # 5. Broadcast Manager
-        self.broadcast_manager = BroadcastManager(
-            host=self.config.WEBSOCKET_HOST,
-            port=self.config.WEBSOCKET_PORT,
-            logger=self.logger
-        )
-        self.logger.info("✓ BroadcastManager initialized")
-
-        # 6. Ticker Manager
+        # ========================================================================
+        # 6. Ticker Manager (MOVED BEFORE BroadcastManager!)
+        # ========================================================================
         self.ticker_manager = TickerManager(
             db_manager=self.db_manager,
             historical_loader=self.historical_loader,
             stream_factory=self.stream_factory,
-            broadcast_callback=self.broadcast_manager.broadcast,
+            broadcast_callback=None,  # ← Will be set after BroadcastManager creation
             telegram_notifier=self.telegram_notifier,
             logger=self.logger,
             startup_interval=self.config.TICKER_STARTUP_INTERVAL,
+            detailed_candle_logging=self.config.DETAILED_CANDLE_LOGGING,
             initial_candles_count=self.config.INITIAL_CANDLES_COUNT,
             max_recovery_candles=self.config.MAX_RECOVERY_CANDLES,
             max_open_fiba_age_candles=self.config.MAX_OPEN_FIBA_AGE_CANDLES,
@@ -322,7 +317,23 @@ class Application:
         )
         self.logger.info("✓ TickerManager initialized")
 
-        # 7. Ticker Synchronizer
+        # ========================================================================
+        # 7. Broadcast Manager (WITH SNAPSHOT CALLBACK!)
+        # ========================================================================
+        self.broadcast_manager = BroadcastManager(
+            host=self.config.WEBSOCKET_HOST,
+            port=self.config.WEBSOCKET_PORT,
+            logger=self.logger,
+            snapshot_callback=self.ticker_manager.get_snapshot_for_broadcast  # ← ADDED!
+        )
+        self.logger.info("✓ BroadcastManager initialized")
+
+        # Set broadcast_callback in TickerManager now that BroadcastManager exists
+        self.ticker_manager.broadcast_callback = self.broadcast_manager.broadcast
+
+        # ========================================================================
+        # 8. Ticker Synchronizer
+        # ========================================================================
         self.ticker_synchronizer = TickerSynchronizer(
             db_manager=self.db_manager,
             ticker_manager=self.ticker_manager,
@@ -331,7 +342,7 @@ class Application:
         )
         self.logger.info("✓ TickerSynchronizer initialized")
 
-        # 8. Health Checker
+        # 9. Health Checker
         self.health_checker = HealthChecker(
             ticker_manager=self.ticker_manager,
             db_manager=self.db_manager,
@@ -342,7 +353,7 @@ class Application:
         )
         self.logger.info("✓ HealthChecker initialized")
 
-        # 9. REST API Service
+        # 10. REST API Service
         self.rest_api_service = RestAPIService(
             ticker_manager=self.ticker_manager,
             health_checker=self.health_checker,
@@ -385,30 +396,35 @@ class Application:
         """
         Setup signal handlers for graceful shutdown
 
-        Handles:
-        - SIGTERM (systemd, docker stop)
-        - SIGINT (Ctrl+C)
+        Cross-platform version (Windows + Unix)
         """
-        loop = asyncio.get_event_loop()
+        import sys
 
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            # Capture sig in closure properly
-            loop.add_signal_handler(
-                sig,
-                lambda s=sig: asyncio.create_task(self._handle_shutdown_signal(s))
-            )
+        def signal_handler(sig, frame):
+            """Handle shutdown signal"""
+            try:
+                sig_name = signal.Signals(sig).name
+            except (AttributeError, ValueError):
+                sig_name = str(sig)
 
-        self.logger.info("Signal handlers registered (SIGTERM, SIGINT)")
+            self.logger.info(f"Received signal {sig_name}, initiating shutdown...")
 
-    async def _handle_shutdown_signal(self, sig: signal.Signals):
-        """
-        Handle shutdown signal
+            try:
+                asyncio.create_task(self.stop())
+            except RuntimeError:
+                self.logger.warning("Event loop not available, forcing exit")
+                sys.exit(0)
 
-        Args:
-            sig: Signal received
-        """
-        self.logger.info(f"Received signal {sig.name}, initiating shutdown...")
-        await self.stop()
+        # Register SIGINT (Ctrl+C)
+        signal.signal(signal.SIGINT, signal_handler)
+
+        # Register SIGTERM if available (Unix)
+        if hasattr(signal, 'SIGTERM'):
+            signal.signal(signal.SIGTERM, signal_handler)
+            self.logger.info("Signal handlers registered (SIGINT, SIGTERM)")
+        else:
+            self.logger.info("Signal handlers registered (SIGINT)")
+
 
     # =========================================================================
     # UTILITY

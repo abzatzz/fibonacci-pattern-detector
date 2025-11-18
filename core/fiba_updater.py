@@ -14,8 +14,10 @@ import logging
 from models.ticker_dynamic import TickerDynamic
 from models.fiba import Fiba, generate_fiba_id
 from models.candle import Candle
-from models.enums import Direction, FibaStatus, ExitReason, BadPattern
+from models.enums import Direction, FibaStatus, ExitReason, BadPattern, TickerStatus
 from database.db_manager import DBManager
+from models.ticker_info import TickerInfo
+from utils.time_utils import format_bar_time
 
 
 class FibaUpdater:
@@ -28,6 +30,7 @@ class FibaUpdater:
         self,
         logger: logging.Logger,
         db_manager: DBManager,
+        detailed_logging: bool = False,
         min_percentage_for_active: float = 10.0,
         min_bars_for_active: int = 2,
         forming_level: int = 500,
@@ -54,6 +57,7 @@ class FibaUpdater:
         """
         self.logger = logger
         self.db_manager = db_manager
+        self.detailed_logging = detailed_logging
         self.min_percentage_for_active = min_percentage_for_active
         self.min_bars_for_active = min_bars_for_active
         self.forming_level = forming_level
@@ -70,7 +74,8 @@ class FibaUpdater:
     async def process_candle(
         self,
         ticker_dynamic: TickerDynamic,
-        candle: Candle
+        candle: Candle,
+        ticker_info: 'TickerInfo'
     ) -> TickerDynamic:
         """
         Process one candle and update ticker state
@@ -85,11 +90,25 @@ class FibaUpdater:
         Returns:
             Updated TickerDynamic
         """
+        # Determine if we should use current time for extremum updates
+        # STREAMING mode = use current time (real-time updates)
+        # RECOVERING mode = use candle timestamp (historical data)
+        use_current_time = (ticker_dynamic.status == TickerStatus.STREAMING)
+
         # Get last candle timestamp for is_new_candle detection
         last_candle_ts = ticker_dynamic.get_last_candle_timestamp()
 
         # Add or update candle in history
         ticker_dynamic.add_or_update_candle(candle)
+
+        # Detailed logging (if enabled)
+        if self.detailed_logging:
+            self._log_candle_processing(
+                candle=candle,
+                long_fiba=ticker_dynamic.long_fiba,
+                short_fiba=ticker_dynamic.short_fiba,
+                price_precision=ticker_info.price_precision
+            )
 
         # Process LONG direction
         new_long_fiba = await self._process_direction(
@@ -98,7 +117,10 @@ class FibaUpdater:
             last_candle_ts=last_candle_ts,
             recent_candles=ticker_dynamic.recent_candles,
             direction=Direction.LONG,
-            symbol=ticker_dynamic.symbol
+            symbol=ticker_dynamic.symbol,
+            ticker_status=ticker_dynamic.status,
+            price_precision=ticker_info.price_precision,
+            use_current_time=use_current_time
         )
 
         # Only update if fiba was returned (not None)
@@ -112,7 +134,10 @@ class FibaUpdater:
             last_candle_ts=last_candle_ts,
             recent_candles=ticker_dynamic.recent_candles,
             direction=Direction.SHORT,
-            symbol=ticker_dynamic.symbol
+            symbol=ticker_dynamic.symbol,
+            ticker_status=ticker_dynamic.status,
+            price_precision=ticker_info.price_precision,
+            use_current_time=use_current_time
         )
 
         # Only update if fiba was returned
@@ -135,7 +160,9 @@ class FibaUpdater:
         last_candle_ts: int,
         recent_candles: deque,
         direction: Direction,
-        symbol: str
+        symbol: str,
+        ticker_status: TickerStatus,
+        use_current_time: bool = False
     ) -> Optional[Fiba]:
         """
         Process one direction (LONG or SHORT)
@@ -176,7 +203,41 @@ class FibaUpdater:
         extremum_updated = False
 
         # =====================================================================
-        # 1. UPDATE EXTREMUM (always first, without incrementing bars)
+        # 1. CHECK FORMING RESET
+        # =====================================================================
+
+        if fiba.status == FibaStatus.FORMING:
+            forming_level_price = fiba.level_to_price(self.forming_level)
+            is_recovering = (ticker_status == TickerStatus.RECOVERING)
+            should_reset = False
+
+            # Never check on first bar
+            is_first_bar = (fiba.start_time == candle.timestamp)
+            should_check = not is_first_bar and (is_recovering or fiba.bars_count >= 2)
+
+            if should_check:
+                if direction == Direction.LONG:
+                    if is_recovering:
+                        should_reset = candle.low <= forming_level_price
+                    else:
+                        should_reset = candle.close <= forming_level_price
+                else:  # SHORT
+                    if is_recovering:
+                        should_reset = candle.high >= forming_level_price
+                    else:
+                        should_reset = candle.close >= forming_level_price
+
+            if should_reset:
+                self.logger.info(
+                    f"{symbol} {direction.value} [{fiba.fiba_id}]: "
+                    f"FORMING reset (forming_level broken at {candle.timestamp})"
+                )
+
+                # No need to close FORMING fiba (not saved to DB)
+                return self._create_new_fiba(candle, direction, symbol)
+
+        # =====================================================================
+        # 2. UPDATE EXTREMUM
         # =====================================================================
 
         if direction == Direction.LONG:
@@ -191,11 +252,12 @@ class FibaUpdater:
                 fiba.bars_since_extremum = 0
                 extremum_updated = True
 
-                self.logger.debug(
-                    f"{symbol} {direction.value} [{fiba.fiba_id}]: "
-                    f"Extremum updated to {fiba.extremum_price:.5f}, "
-                    f"bars={fiba.bars_count}"
-                )
+                if self.detailed_logging:
+                    self.logger.info(
+                        f"{direction.value} [{fiba.fiba_id}]: "
+                        f"Extremum updated to {fiba.extremum_price:.5f}, "
+                        f"bars={fiba.bars_count}"
+                    )
             else:
                 if is_new_candle:
                     fiba.bars_since_extremum += 1
@@ -212,11 +274,12 @@ class FibaUpdater:
                 fiba.bars_since_extremum = 0
                 extremum_updated = True
 
-                self.logger.debug(
-                    f"{symbol} {direction.value} [{fiba.fiba_id}]: "
-                    f"Extremum updated to {fiba.extremum_price:.5f}, "
-                    f"bars={fiba.bars_count}"
-                )
+                if self.detailed_logging:
+                    self.logger.info(
+                        f"{direction.value} [{fiba.fiba_id}]: "
+                        f"Extremum updated to {fiba.extremum_price:.5f}, "
+                        f"bars={fiba.bars_count}"
+                    )
             else:
                 if is_new_candle:
                     fiba.bars_since_extremum += 1
@@ -225,7 +288,7 @@ class FibaUpdater:
         self._calculate_percentage(fiba)
 
         # =====================================================================
-        # 2. UPDATE CURRENT_LVL AND LOWEST_LVL
+        # 3. UPDATE CURRENT_LVL AND LOWEST_LVL
         # =====================================================================
 
         # Calculate current level from close price
@@ -241,27 +304,7 @@ class FibaUpdater:
                 f"(close={candle.close:.5f})"
             )
 
-        # =====================================================================
-        # 3. CHECK FORMING RESET (with updated extremum, bars >= 2)
-        # =====================================================================
 
-        if fiba.status == FibaStatus.FORMING and fiba.bars_count >= 2:
-            forming_level_price = fiba.level_to_price(self.forming_level)
-
-            should_reset = False
-            if direction == Direction.LONG:
-                should_reset = candle.close < forming_level_price
-            else:  # SHORT
-                should_reset = candle.close > forming_level_price
-
-            if should_reset:
-                self.logger.info(
-                    f"{symbol} {direction.value} [{fiba.fiba_id}]: "
-                    f"FORMING reset (forming_level broken at {candle.timestamp})"
-                )
-
-                # No need to close FORMING fiba (not saved to DB)
-                return self._create_new_fiba(candle, direction, symbol)
 
         # =====================================================================
         # 4. CHECK ACTIVE TIMEOUT & CONSOLIDATION
@@ -434,6 +477,12 @@ class FibaUpdater:
             start_price = candle.high
             extremum_price = candle.low
 
+        if self.detailed_logging:
+            self.logger.info(
+                f"DEBUG: Creating new {direction.value} fiba from candle {candle.timestamp}: "
+                f"start={start_price:.5f}, extremum={extremum_price:.5f}"
+            )
+
         # Calculate percentage immediately
         if start_price > 0:
             percentage = abs(extremum_price - start_price) / start_price * 100
@@ -598,3 +647,52 @@ class FibaUpdater:
         else:  # SHORT
             # SHORT: check if price rose to level 500
             return candle.high >= level_500_price
+
+    def _log_candle_processing(
+            self,
+            candle: Candle,
+            long_fiba: Fiba,
+            short_fiba: Fiba,
+            price_precision: int
+    ):
+        """
+        Log detailed candle processing information
+
+        Outputs:
+            [BAR 1763024753926 / 15 ноя 15:00] Processing candle:
+              O: 154.23  H: 156.87  L: 153.45  C: 155.12
+              LONG extremum: 158.90 (bar 1763020000000 / 15 ноя 14:00)
+              SHORT extremum: 148.32 (bar 1763016400000 / 15 ноя 13:00)
+
+        Args:
+            candle: Current candle being processed
+            long_fiba: Current LONG fiba
+            short_fiba: Current SHORT fiba
+        """
+        bar_time = format_bar_time(candle.timestamp)
+
+        log_msg = f"\n[BAR {candle.timestamp} / {bar_time}] Processing candle:\n"
+        log_msg += f"  O: {round(candle.open, price_precision)}  H: {round(candle.high, price_precision)}  "
+        log_msg += f"L: {round(candle.low, price_precision)}  C: {round(candle.close, price_precision)}\n"
+
+        # LONG extremum
+        if long_fiba.extremum_price > 0:
+            start_time = format_bar_time(long_fiba.start_time)
+            ext_time = format_bar_time(long_fiba.extremum_time)
+            lvl500_price = long_fiba.level_to_price(500)
+            log_msg += f"  LONG start: {round(long_fiba.start_price, price_precision)} ({start_time}) | "
+            log_msg += f"extremum: {round(long_fiba.extremum_price, price_precision)} ({ext_time}) | "
+            log_msg += f"bars: {long_fiba.bars_count} | "
+            log_msg += f"lvl500: {round(lvl500_price, price_precision)}\n"
+
+        # SHORT extremum
+        if short_fiba.extremum_price > 0:
+            start_time = format_bar_time(short_fiba.start_time)
+            ext_time = format_bar_time(short_fiba.extremum_time)
+            lvl500_price = short_fiba.level_to_price(500)
+            log_msg += f"  SHORT start: {round(short_fiba.start_price, price_precision)} ({start_time}) | "
+            log_msg += f"extremum: {round(short_fiba.extremum_price, price_precision)} ({ext_time}) | "
+            log_msg += f"bars: {short_fiba.bars_count} | "
+            log_msg += f"lvl500: {round(lvl500_price, price_precision)}"
+
+        self.logger.info(log_msg)

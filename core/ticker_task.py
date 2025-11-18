@@ -75,8 +75,7 @@ class TickerTask:
 
         # State
         self.ticker_dynamic: Optional[TickerDynamic] = None
-        self.stream = None
-        self.stream_task: Optional[asyncio.Task] = None
+        self.stream_key: Optional[str] = None
         self.running = False
 
         # Reconnect tracking
@@ -157,20 +156,13 @@ class TickerTask:
 
         self.running = False
 
-        # Cancel stream task
-        if self.stream_task and not self.stream_task.done():
-            self.stream_task.cancel()
-            try:
-                await self.stream_task
-            except asyncio.CancelledError:
-                pass
-
         # Close stream
-        if self.stream:
+        if self.stream_key:
             try:
-                await self.stream.close()
+                await self.stream_factory.stop_stream(self.stream_key)
+                self.stream_key = None
             except Exception as e:
-                self.logger.warning(f"{self.symbol}: Error closing stream: {e}")
+                self.logger.warning(f"{self.symbol}: Error stopping stream: {e}")
 
         self.logger.info(f"{self.symbol}: Ticker task stopped")
 
@@ -207,6 +199,7 @@ class TickerTask:
         # Recover via TickerRecoverer (creates full TickerDynamic)
         self.ticker_dynamic = await self.ticker_recoverer.recover_ticker(
             ticker_info=self.ticker_info,
+            ticker_logger=self.logger,
             fiba_updater=self.fiba_updater
         )
 
@@ -226,60 +219,69 @@ class TickerTask:
         """
         Start WebSocket stream
 
-        Creates stream via factory and starts background task
+        Uses factory.start_kline_stream which properly manages WebSocket lifecycle
         """
         self.logger.info(f"{self.symbol}: Starting WebSocket stream")
 
-        # Create stream via factory
-        self.stream = self.stream_factory.create_kline_stream(
+        # Set status to STREAMING (IMPORTANT!)
+        self.ticker_dynamic.status = TickerStatus.STREAMING
+        await self._broadcast_ticker_update()
+
+        # Start stream via factory (handles async with internally)
+        # Factory will call _handle_kline_message for each incoming message
+        self.stream_key = await self.stream_factory.start_kline_stream(
             symbol=self.symbol,
-            interval='1h'
+            interval='1h',
+            message_handler=self._handle_kline_message
         )
 
-        # Start stream task
-        self.stream_task = asyncio.create_task(self._stream_loop())
+        self.logger.info(f"{self.symbol}: WebSocket stream started: {self.stream_key}")
 
-        self.logger.info(f"{self.symbol}: WebSocket stream started")
-
-    async def _stream_loop(self):
+    async def _handle_kline_message(self, msg: dict):
         """
-        Main WebSocket stream loop
+        Handle incoming kline message from WebSocket
 
-        Runs until stopped or error occurs.
-        Handles reconnects automatically.
+        Called by BinanceStreamFactory for each message.
+
+        Args:
+            msg: WebSocket message containing kline data
         """
         try:
-            async with self.stream as stream:
-                # Set status to STREAMING
-                self.ticker_dynamic.status = TickerStatus.STREAMING
-                await self._broadcast_ticker_update()
+            # Extract data wrapper (futures WebSocket format)
+            data = msg.get('data')
+            if not data:
+                self.logger.warning(f"{self.symbol}: No data in message")
+                return
 
-                self.logger.info(f"{self.symbol}: Stream loop started")
+            # Extract kline from data
+            kline = data.get('k')
+            if not kline:
+                self.logger.warning(f"{self.symbol}: No kline in data")
+                return
 
-                while self.running:
-                    try:
-                        # Receive message from WebSocket
-                        msg = await stream.recv()
+            # Build Candle object
+            candle = Candle(
+                timestamp=kline['t'],
+                open=float(kline['o']),
+                high=float(kline['h']),
+                low=float(kline['l']),
+                close=float(kline['c']),
+                volume=float(kline['v'])
+            )
 
-                        # Process kline update
-                        await self._on_kline_update(msg)
+            # Process via FibaUpdater
+            self.ticker_dynamic = await self.fiba_updater.process_candle(
+                ticker_dynamic=self.ticker_dynamic,
+                candle=candle,
+                ticker_info=self.ticker_info
+            )
 
-                    except Exception as e:
-                        self.logger.error(
-                            f"{self.symbol}: Error processing message: {e}",
-                            exc_info=True
-                        )
-
-                        # Break loop to trigger reconnect
-                        break
+            # Broadcast update
+            await self._broadcast_ticker_update()
 
         except Exception as e:
-            self.logger.error(f"{self.symbol}: Stream loop error: {e}", exc_info=True)
-
-        finally:
-            # Stream closed - attempt reconnect if still running
-            if self.running:
-                await self._handle_disconnect()
+            self.logger.error(f"{self.symbol}: Error handling kline: {e}", exc_info=True)
+            # Don't re-raise - let stream continue
 
     async def _on_kline_update(self, msg: dict):
         """
@@ -287,29 +289,35 @@ class TickerTask:
 
         Args:
             msg: WebSocket message
+                Format from futures_kline_socket():
                 {
-                  'e': 'kline',
-                  's': 'BTCUSDT',
-                  'k': {
-                    't': 1699123200000,  # Open time
-                    'o': '34500.00',     # Open
-                    'h': '34800.00',     # High
-                    'l': '34400.00',     # Low
-                    'c': '34750.00',     # Close
-                    'v': '1234.56',      # Volume
-                    'x': True            # Is closed?
+                  'stream': 'btcusdt@kline_1h',
+                  'data': {
+                    'e': 'kline',
+                    's': 'BTCUSDT',
+                    'k': {
+                      't': 1699123200000,  # Open time
+                      'o': '34500.00',     # Open
+                      'h': '34800.00',     # High
+                      'l': '34400.00',     # Low
+                      'c': '34750.00',     # Close
+                      'v': '1234.56',      # Volume
+                      'x': True            # Is closed?
+                    }
                   }
                 }
         """
         try:
-            # Extract kline data
-            kline = msg.get('k')
-            if not kline:
-                self.logger.warning(f"{self.symbol}: No kline in message")
+            # Extract data wrapper (futures WebSocket format)
+            data = msg.get('data')
+            if not data:
+                self.logger.warning(f"{self.symbol}: No data in message")
                 return
 
-            # Only process closed candles
-            if not kline.get('x', False):
+            # Extract kline from data
+            kline = data.get('k')
+            if not kline:
+                self.logger.warning(f"{self.symbol}: No kline in data")
                 return
 
             # Create Candle object
@@ -322,7 +330,8 @@ class TickerTask:
             # Process via FibaUpdater
             self.ticker_dynamic = await self.fiba_updater.process_candle(
                 self.ticker_dynamic,
-                candle
+                candle,
+                self.ticker_info
             )
 
             # Broadcast update

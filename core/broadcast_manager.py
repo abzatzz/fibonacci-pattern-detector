@@ -50,11 +50,12 @@ class BroadcastManager:
     """
 
     def __init__(
-            self,
-            host: str = "0.0.0.0",
-            port: int = 8765,
-            logger: Optional[logging.Logger] = None,
-            max_message_size: int = 10 * 1024 * 1024  # 10 MB
+        self,
+        host: str = "0.0.0.0",
+        port: int = 8765,
+        logger: Optional[logging.Logger] = None,
+        max_message_size: int = 10 * 1024 * 1024,  # 10 MB
+        snapshot_callback = None  # Callback to get current state
     ):
         """
         Initialize broadcast manager
@@ -64,11 +65,14 @@ class BroadcastManager:
             port: WebSocket server port
             logger: Logger instance
             max_message_size: Maximum message size in bytes
+            snapshot_callback: Optional async function to get initial state snapshot
+                               Called when new client connects
         """
         self.host = host
         self.port = port
         self.logger = logger or logging.getLogger(__name__)
         self.max_message_size = max_message_size
+        self.snapshot_callback = snapshot_callback
 
         # Connected clients
         self.clients: Set[WebSocketServerProtocol] = set()
@@ -111,7 +115,7 @@ class BroadcastManager:
                 self.port,
                 max_size=self.max_message_size,
                 ping_interval=20,  # Send ping every 20 seconds
-                ping_timeout=10  # Close if no pong within 10 seconds
+                ping_timeout=10    # Close if no pong within 10 seconds
             )
 
             self.running = True
@@ -220,10 +224,10 @@ class BroadcastManager:
             )
 
     async def broadcast_ticker_update(
-            self,
-            symbol: str,
-            long_fiba: Dict[str, Any],
-            short_fiba: Dict[str, Any]
+        self,
+        symbol: str,
+        long_fiba: Dict[str, Any],
+        short_fiba: Dict[str, Any]
     ):
         """
         Broadcast ticker update (convenience method)
@@ -241,10 +245,10 @@ class BroadcastManager:
         })
 
     async def broadcast_ticker_status(
-            self,
-            symbol: str,
-            status: str,
-            message: str
+        self,
+        symbol: str,
+        status: str,
+        message: str
     ):
         """
         Broadcast ticker status change (convenience method)
@@ -262,9 +266,9 @@ class BroadcastManager:
         })
 
     async def broadcast_system_event(
-            self,
-            event: str,
-            details: Optional[Dict[str, Any]] = None
+        self,
+        event: str,
+        details: Optional[Dict[str, Any]] = None
     ):
         """
         Broadcast system event (convenience method)
@@ -287,7 +291,7 @@ class BroadcastManager:
     # CLIENT HANDLING
     # =========================================================================
 
-    async def _handle_client(self, websocket: WebSocketServerProtocol, path: str):
+    async def _handle_client(self, websocket: WebSocketServerProtocol, path=None):
         """
         Handle client connection
 
@@ -310,6 +314,25 @@ class BroadcastManager:
                 'message': 'Connected to Fiba Tracker',
                 'timestamp': int(datetime.now().timestamp() * 1000)
             }))
+
+            # Send initial snapshot if callback provided
+            if self.snapshot_callback:
+                try:
+                    snapshot = self.snapshot_callback()
+
+                    # Отправляем всегда, даже если пустой
+                    await websocket.send(json.dumps({
+                        'type': 'snapshot',
+                        'tickers': snapshot if snapshot else [],
+                        'timestamp': int(datetime.now().timestamp() * 1000)
+                    }))
+
+                    self.logger.info(
+                        f"Sent initial snapshot to {client_address} "
+                        f"({len(snapshot) if snapshot else 0} tickers)"
+                    )
+                except Exception as e:
+                    self.logger.error(f"Error sending snapshot: {e}", exc_info=True)
 
             # Keep connection alive (wait for disconnect)
             async for message in websocket:

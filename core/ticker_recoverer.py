@@ -64,6 +64,7 @@ class TickerRecoverer:
     async def recover_ticker(
         self,
         ticker_info: TickerInfo,
+        ticker_logger: logging.Logger,
         fiba_updater: FibaUpdater  # Pass ticker-specific FibaUpdater
     ) -> TickerDynamic:
         """
@@ -87,7 +88,7 @@ class TickerRecoverer:
         """
         symbol = ticker_info.symbol
 
-        self.logger.info(f"{symbol}: Starting recovery")
+        ticker_logger.info(f"Starting recovery")
 
         # =====================================================================
         # 1. LOAD LATEST FIBAS FROM DB (OPEN OR CLOSED)
@@ -97,15 +98,15 @@ class TickerRecoverer:
 
         if long_fiba:
             status_str = "open" if long_fiba.end_time is None else f"closed at {long_fiba.end_time}"
-            self.logger.info(
-                f"{symbol}: Loaded LONG fiba from DB: {long_fiba.fiba_id} "
+            ticker_logger.info(
+                f"Loaded LONG fiba from DB: {long_fiba.fiba_id} "
                 f"(status={long_fiba.status.value}, {status_str}, bars={long_fiba.bars_count})"
             )
 
         if short_fiba:
             status_str = "open" if short_fiba.end_time is None else f"closed at {short_fiba.end_time}"
-            self.logger.info(
-                f"{symbol}: Loaded SHORT fiba from DB: {short_fiba.fiba_id} "
+            ticker_logger.info(
+                f"Loaded SHORT fiba from DB: {short_fiba.fiba_id} "
                 f"(status={short_fiba.status.value}, {status_str}, bars={short_fiba.bars_count})"
             )
 
@@ -116,7 +117,8 @@ class TickerRecoverer:
         candles, fibas_to_close = await self._fetch_candles_for_recovery(
             symbol,
             long_fiba,
-            short_fiba
+            short_fiba,
+            ticker_logger,
         )
 
         # =====================================================================
@@ -124,8 +126,8 @@ class TickerRecoverer:
         # =====================================================================
 
         for fiba in fibas_to_close:
-            self.logger.warning(
-                f"{symbol}: Closing old {fiba.direction.value} fiba "
+            ticker_logger.warning(
+                f"Closing old {fiba.direction.value} fiba "
                 f"{fiba.fiba_id} with TIMEOUT"
             )
             await self.db_manager.close_fiba(
@@ -147,27 +149,29 @@ class TickerRecoverer:
             ticker_info,
             long_fiba,
             short_fiba,
-            candles
+            candles,
+            ticker_logger
         )
 
         # =====================================================================
         # 4. PROCESS ALL CANDLES VIA FIBA UPDATER
         # =====================================================================
 
-        self.logger.info(
-            f"{symbol}: Processing {len(candles)} historical candles"
+        ticker_logger.info(
+            f"Processing {len(candles)} historical candles"
         )
 
         for i, candle in enumerate(candles):
             ticker_dynamic = await fiba_updater.process_candle(
                 ticker_dynamic,
-                candle
+                candle,
+                ticker_info
             )
 
             # Log progress every 50 candles
             if (i + 1) % 50 == 0:
-                self.logger.debug(
-                    f"{symbol}: Processed {i+1}/{len(candles)} candles"
+                ticker_logger.debug(
+                    f"Processed {i+1}/{len(candles)} candles"
                 )
 
         # =====================================================================
@@ -176,8 +180,8 @@ class TickerRecoverer:
 
         ticker_dynamic.mark_synced()
 
-        self.logger.info(
-            f"{symbol}: Recovery complete - "
+        ticker_logger.info(
+            f"Recovery complete - "
             f"LONG: {ticker_dynamic.long_fiba.status.value} "
             f"({ticker_dynamic.long_fiba.percentage:.2f}%), "
             f"SHORT: {ticker_dynamic.short_fiba.status.value} "
@@ -190,7 +194,8 @@ class TickerRecoverer:
         self,
         symbol: str,
         long_fiba: Optional[Fiba],
-        short_fiba: Optional[Fiba]
+        short_fiba: Optional[Fiba],
+        ticker_logger: logging.Logger
     ) -> tuple[list[Candle], list[Fiba]]:
         """
         Determine which candles to fetch based on latest fibas (open or closed)
@@ -213,8 +218,8 @@ class TickerRecoverer:
         """
         # Case 1: No fibas in DB (first start)
         if not long_fiba and not short_fiba:
-            self.logger.info(
-                f"{symbol}: No fibas in DB, "
+            ticker_logger.info(
+                f"No fibas in DB, "
                 f"fetching {self.initial_candles_count} initial candles"
             )
 
@@ -230,7 +235,8 @@ class TickerRecoverer:
         fetch_start_time, fibas_to_close = self._calculate_fetch_start_time(
             symbol,
             long_fiba,
-            short_fiba
+            short_fiba,
+            ticker_logger
         )
 
         # Calculate how many candles needed (1h intervals)
@@ -238,8 +244,8 @@ class TickerRecoverer:
         time_diff_ms = now - fetch_start_time
         candles_needed = time_diff_ms // (3600 * 1000) + 1  # +1 for current candle
 
-        self.logger.info(
-            f"{symbol}: Fetching {candles_needed} candles from {fetch_start_time}"
+        ticker_logger.info(
+            f"Fetching {candles_needed} candles from {fetch_start_time}"
         )
 
         # Fetch from calculated start time
@@ -256,7 +262,8 @@ class TickerRecoverer:
         self,
         symbol: str,
         long_fiba: Optional[Fiba],
-        short_fiba: Optional[Fiba]
+        short_fiba: Optional[Fiba],
+        ticker_logger: logging.Logger
     ) -> tuple[int, list[Fiba]]:
         """
         Calculate start time for fetching historical candles
@@ -292,8 +299,8 @@ class TickerRecoverer:
 
                 if age_bars > self.max_open_fiba_age_candles:
                     # Too old → mark for closing
-                    self.logger.warning(
-                        f"{symbol}: LONG fiba is {age_bars} bars old "
+                    ticker_logger.warning(
+                        f"LONG fiba is {age_bars} bars old "
                         f"(> {self.max_open_fiba_age_candles}), will close with TIMEOUT"
                     )
 
@@ -306,8 +313,8 @@ class TickerRecoverer:
                 else:
                     # Young enough → use start_time
                     times.append(long_fiba.start_time)
-                    self.logger.info(
-                        f"{symbol}: LONG fiba is OPEN ({age_bars} bars old), "
+                    ticker_logger.info(
+                        f"LONG fiba is OPEN ({age_bars} bars old), "
                         f"fetching from start_time={long_fiba.start_time}"
                     )
             else:
@@ -318,16 +325,16 @@ class TickerRecoverer:
                 if bars_ago <= self.max_recovery_candles:
                     # Within limit → use close bar time
                     times.append(close_bar_time)
-                    self.logger.info(
-                        f"{symbol}: LONG fiba closed {bars_ago} bars ago, "
+                    ticker_logger.info(
+                        f"LONG fiba closed {bars_ago} bars ago, "
                         f"fetching from close_bar_time={close_bar_time}"
                     )
                 else:
                     # Too old → use recent MAX_RECOVERY_CANDLES
                     limited_time = now - (self.max_recovery_candles * 3600 * 1000)
                     times.append(limited_time)
-                    self.logger.info(
-                        f"{symbol}: LONG fiba closed {bars_ago} bars ago (> limit), "
+                    ticker_logger.info(
+                        f"LONG fiba closed {bars_ago} bars ago (> limit), "
                         f"fetching recent {self.max_recovery_candles} candles"
                     )
 
@@ -339,8 +346,8 @@ class TickerRecoverer:
 
                 if age_bars > self.max_open_fiba_age_candles:
                     # Too old → mark for closing
-                    self.logger.warning(
-                        f"{symbol}: SHORT fiba is {age_bars} bars old "
+                    ticker_logger.warning(
+                        f"SHORT fiba is {age_bars} bars old "
                         f"(> {self.max_open_fiba_age_candles}), will close with TIMEOUT"
                     )
 
@@ -353,8 +360,8 @@ class TickerRecoverer:
                 else:
                     # Young enough → use start_time
                     times.append(short_fiba.start_time)
-                    self.logger.info(
-                        f"{symbol}: SHORT fiba is OPEN ({age_bars} bars old), "
+                    ticker_logger.info(
+                        f"SHORT fiba is OPEN ({age_bars} bars old), "
                         f"fetching from start_time={short_fiba.start_time}"
                     )
             else:
@@ -365,16 +372,16 @@ class TickerRecoverer:
                 if bars_ago <= self.max_recovery_candles:
                     # Within limit → use close bar time
                     times.append(close_bar_time)
-                    self.logger.info(
-                        f"{symbol}: SHORT fiba closed {bars_ago} bars ago, "
+                    ticker_logger.info(
+                        f"SHORT fiba closed {bars_ago} bars ago, "
                         f"fetching from close_bar_time={close_bar_time}"
                     )
                 else:
                     # Too old → use recent MAX_RECOVERY_CANDLES
                     limited_time = now - (self.max_recovery_candles * 3600 * 1000)
                     times.append(limited_time)
-                    self.logger.info(
-                        f"{symbol}: SHORT fiba closed {bars_ago} bars ago (> limit), "
+                    ticker_logger.info(
+                        f"SHORT fiba closed {bars_ago} bars ago (> limit), "
                         f"fetching recent {self.max_recovery_candles} candles"
                     )
 
@@ -406,7 +413,8 @@ class TickerRecoverer:
         ticker_info: TickerInfo,
         long_fiba: Optional[Fiba],
         short_fiba: Optional[Fiba],
-        candles: list[Candle]
+        candles: list[Candle],
+        ticker_logger: logging.Logger
     ) -> TickerDynamic:
         """
         Create TickerDynamic with loaded/new fibas
@@ -428,16 +436,16 @@ class TickerRecoverer:
         # LONG fiba: use if OPEN, create new if CLOSED or None
         if long_fiba and long_fiba.end_time is None:
             # Use open fiba from DB
-            self.logger.info(f"{ticker_info.symbol}: Using OPEN LONG fiba from DB")
+            ticker_logger.info(f"Using OPEN LONG fiba from DB")
         else:
             # Create new FORMING fiba
             if long_fiba:
-                self.logger.info(
-                    f"{ticker_info.symbol}: LONG fiba is closed, creating new FORMING fiba"
+                ticker_logger.info(
+                    f"LONG fiba is closed, creating new FORMING fiba"
                 )
             else:
-                self.logger.info(
-                    f"{ticker_info.symbol}: No LONG fiba in DB, creating new FORMING fiba"
+                ticker_logger.info(
+                    f"No LONG fiba in DB, creating new FORMING fiba"
                 )
 
             long_fiba = Fiba(
@@ -462,16 +470,16 @@ class TickerRecoverer:
         # SHORT fiba: use if OPEN, create new if CLOSED or None
         if short_fiba and short_fiba.end_time is None:
             # Use open fiba from DB
-            self.logger.info(f"{ticker_info.symbol}: Using OPEN SHORT fiba from DB")
+            ticker_logger.info(f"Using OPEN SHORT fiba from DB")
         else:
             # Create new FORMING fiba
             if short_fiba:
-                self.logger.info(
-                    f"{ticker_info.symbol}: SHORT fiba is closed, creating new FORMING fiba"
+                ticker_logger.info(
+                    f"SHORT fiba is closed, creating new FORMING fiba"
                 )
             else:
-                self.logger.info(
-                    f"{ticker_info.symbol}: No SHORT fiba in DB, creating new FORMING fiba"
+                ticker_logger.info(
+                    f"No SHORT fiba in DB, creating new FORMING fiba"
                 )
 
             short_fiba = Fiba(
