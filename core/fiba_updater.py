@@ -162,6 +162,7 @@ class FibaUpdater:
         direction: Direction,
         symbol: str,
         ticker_status: TickerStatus,
+        price_precision: int,
         use_current_time: bool = False
     ) -> Optional[Fiba]:
         """
@@ -248,14 +249,17 @@ class FibaUpdater:
             # Update extremum
             if candle.high > fiba.extremum_price:
                 fiba.extremum_price = candle.high
-                fiba.extremum_time = candle.timestamp
+                fiba.extremum_time = (
+                    int(time.time() * 1000) if use_current_time
+                    else candle.timestamp
+                )
                 fiba.bars_since_extremum = 0
                 extremum_updated = True
 
                 if self.detailed_logging:
                     self.logger.info(
                         f"{direction.value} [{fiba.fiba_id}]: "
-                        f"Extremum updated to {fiba.extremum_price:.5f}, "
+                        f"Extremum updated to {round(fiba.extremum_price, price_precision)}, "
                         f"bars={fiba.bars_count}"
                     )
             else:
@@ -270,14 +274,17 @@ class FibaUpdater:
             # Update extremum
             if fiba.extremum_price == 0 or candle.low < fiba.extremum_price:
                 fiba.extremum_price = candle.low
-                fiba.extremum_time = candle.timestamp
+                fiba.extremum_time = (
+                    int(time.time() * 1000) if use_current_time
+                    else candle.timestamp
+                )
                 fiba.bars_since_extremum = 0
                 extremum_updated = True
 
                 if self.detailed_logging:
                     self.logger.info(
                         f"{direction.value} [{fiba.fiba_id}]: "
-                        f"Extremum updated to {fiba.extremum_price:.5f}, "
+                        f"Extremum updated to {round(fiba.extremum_price, price_precision)}, "
                         f"bars={fiba.bars_count}"
                     )
             else:
@@ -301,7 +308,7 @@ class FibaUpdater:
             self.logger.debug(
                 f"{symbol} {direction.value} [{fiba.fiba_id}]: "
                 f"Lowest level updated to {fiba.lowest_lvl} "
-                f"(close={candle.close:.5f})"
+                f"(close={round(candle.close, price_precision)})"
             )
 
 
