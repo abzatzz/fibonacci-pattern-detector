@@ -702,4 +702,5 @@ class FibaUpdater:
             log_msg += f"bars: {short_fiba.bars_count} | "
             log_msg += f"lvl500: {round(lvl500_price, price_precision)}"
 
-        self.logger.info(log_msg)
+        self.logger.debug(log_msg)
+
