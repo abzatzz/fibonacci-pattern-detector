@@ -324,7 +324,10 @@ class Application:
             host=self.config.WEBSOCKET_HOST,
             port=self.config.WEBSOCKET_PORT,
             logger=self.logger,
-            snapshot_callback=self.ticker_manager.get_snapshot_for_broadcast  # ← ADDED!
+            snapshot_callback=self.ticker_manager.get_snapshot_for_broadcast,
+            rate_limiting_enabled=self.config.RATE_LIMITING_ENABLED,
+            max_connections_per_minute=self.config.WEBSOCKET_MAX_REQUESTS,
+            whitelist_file=self.config.WHITELIST_FILE
         )
         self.logger.info("✓ BroadcastManager initialized")
 
@@ -361,8 +364,16 @@ class Application:
             host=self.config.REST_API_HOST,
             port=self.config.REST_API_PORT,
             api_prefix=self.config.REST_API_PREFIX,
-            cors_origins=self.config.REST_API_CORS_ORIGINS
+            cors_origins=self.config.REST_API_CORS_ORIGINS,
+            rate_limiting_enabled=self.config.RATE_LIMITING_ENABLED,
+            max_requests_per_minute=self.config.REST_API_MAX_REQUESTS,
+            whitelist_file=self.config.WHITELIST_FILE,
+            admin_api_key=self.config.ADMIN_API_KEY
         )
+
+        # Link broadcast_manager for admin endpoints
+        self.rest_api_service.broadcast_manager = self.broadcast_manager
+
         self.logger.info("✓ RestAPIService initialized")
 
         self.logger.info("All components initialized successfully")

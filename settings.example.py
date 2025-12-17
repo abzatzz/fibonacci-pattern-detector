@@ -93,3 +93,26 @@ LOG_BACKUP_COUNT = 5
 #     LONG extremum: 158.90 (bar 1763020000000 / 15 ноя 14:00)
 #     SHORT extremum: 148.32 (bar 1763016400000 / 15 ноя 13:00)
 DETAILED_CANDLE_LOGGING = True  # Set to True for detailed candle-by-candle logs
+
+# =============================================================================
+# RATE LIMITING & SECURITY
+# =============================================================================
+
+# Enable rate limiting
+RATE_LIMITING_ENABLED = True
+
+# WebSocket rate limiting
+WEBSOCKET_MAX_REQUESTS = 100  # Max connections per window
+WEBSOCKET_RATE_WINDOW = 60    # Window in seconds
+
+# REST API rate limiting
+REST_API_MAX_REQUESTS = 200   # Max requests per window
+REST_API_RATE_WINDOW = 60     # Window in seconds
+
+# IP Whitelist file (reads on every connection - instant updates!)
+# Set to None to allow all IPs
+# Set to file path to enable whitelist
+WHITELIST_FILE = "whitelist.txt"  # or None
+
+# Admin API key for managing whitelist via REST API
+ADMIN_API_KEY = "OFjsrohii67854_12345"

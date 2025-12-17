@@ -8,6 +8,7 @@ Provides endpoints for ticker management, health checks, and statistics.
 import logging
 from typing import Optional, List
 from fastapi import FastAPI, HTTPException
+from utils.rate_limiter import RateLimiter, IPWhitelist
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -76,7 +77,11 @@ class RestAPIService:
             host: str = "0.0.0.0",
             port: int = 8000,
             api_prefix: str = "/api",
-            cors_origins: List[str] = None
+            cors_origins: List[str] = None,
+            rate_limiting_enabled: bool = True,
+            max_requests_per_minute: int = 200,
+            whitelist_file: Optional[str] = None,
+            admin_api_key: Optional[str] = None
     ):
         """
         Initialize REST API service
@@ -113,6 +118,59 @@ class RestAPIService:
             allow_methods=["*"],
             allow_headers=["*"]
         )
+
+        # Rate limiting setup
+        self.rate_limiting_enabled = rate_limiting_enabled
+        self.admin_api_key = admin_api_key
+        self.broadcast_manager = None  # Will be set by Application
+
+        if rate_limiting_enabled:
+            self.rate_limiter = RateLimiter(
+                max_requests=max_requests_per_minute,
+                window_seconds=60,
+                logger=logger
+            )
+            self.ip_whitelist = IPWhitelist(
+                whitelist_file=whitelist_file,
+                logger=logger
+            )
+            logger.info("✓ Rate limiting enabled for REST API")
+        else:
+            self.rate_limiter = None
+            self.ip_whitelist = None
+            logger.info("⚠ Rate limiting DISABLED for REST API")
+
+        # Add rate limiting middleware
+        @self.app.middleware("http")
+        async def rate_limit_middleware(request, call_next):
+            """Rate limiting middleware"""
+            from fastapi import Request
+
+            # Skip rate limiting for admin endpoints (protected by API key)
+            if request.url.path.startswith(f"{self.api_prefix}/admin"):
+                return await call_next(request)
+
+            if self.rate_limiting_enabled:
+                client_ip = request.client.host
+
+                # Check IP whitelist
+                if self.ip_whitelist and not self.ip_whitelist.is_allowed(client_ip):
+                    self.logger.warning(f"Blocked request from {client_ip} (not in whitelist)")
+                    return JSONResponse(
+                        status_code=403,
+                        content={"error": "IP not allowed"}
+                    )
+
+                # Check rate limit
+                if self.rate_limiter and not self.rate_limiter.is_allowed(client_ip):
+                    self.logger.warning(f"Rate limit exceeded for {client_ip}")
+                    return JSONResponse(
+                        status_code=429,
+                        content={"error": "Rate limit exceeded"}
+                    )
+
+            response = await call_next(request)
+            return response
 
         # Setup routes
         self._setup_routes()
@@ -317,6 +375,77 @@ class RestAPIService:
                     'statistics': f'{prefix}/statistics',
                     'docs': '/docs'
                 }
+            })
+
+        # Admin: Add IP to whitelist
+        @self.app.post(f"{prefix}/admin/whitelist/add")
+        async def add_to_whitelist(ip: str, admin_key: str):
+            """Add IP to whitelist (requires admin key)"""
+            if not self.admin_api_key or admin_key != self.admin_api_key:
+                raise HTTPException(status_code=403, detail="Invalid admin key")
+
+            if not self.ip_whitelist:
+                raise HTTPException(status_code=400, detail="Whitelist not enabled")
+
+            self.ip_whitelist.add(ip)
+
+            # Also add to BroadcastManager whitelist
+            if self.broadcast_manager and self.broadcast_manager.ip_whitelist:
+                self.broadcast_manager.ip_whitelist.add(ip)
+
+            self.logger.info(f"Admin: Added {ip} to whitelist")
+
+            return JSONResponse(content={
+                "success": True,
+                "message": f"Added {ip} to whitelist",
+                "ip": ip
+            })
+
+        # Admin: Remove IP from whitelist
+        @self.app.post(f"{prefix}/admin/whitelist/remove")
+        async def remove_from_whitelist(ip: str, admin_key: str):
+            """Remove IP from whitelist (requires admin key)"""
+
+            if not self.admin_api_key or admin_key != self.admin_api_key:
+                raise HTTPException(status_code=403, detail="Invalid admin key")
+
+            if not self.ip_whitelist:
+                raise HTTPException(status_code=400, detail="Whitelist not enabled")
+
+            self.ip_whitelist.remove(ip)
+
+            # Also remove from BroadcastManager
+            if self.broadcast_manager and self.broadcast_manager.ip_whitelist:
+                self.broadcast_manager.ip_whitelist.remove(ip)
+
+            self.logger.info(f"Admin: Removed {ip} from whitelist")
+
+            return JSONResponse(content={
+                "success": True,
+                "message": f"Removed {ip} from whitelist",
+                "ip": ip
+            })
+
+        # Admin: Get whitelist
+        @self.app.get(f"{prefix}/admin/whitelist")
+        async def get_whitelist(admin_key: str):
+            """Get current whitelist (requires admin key)"""
+
+            if not self.admin_api_key or admin_key != self.admin_api_key:
+                raise HTTPException(status_code=403, detail="Invalid admin key")
+
+            if not self.ip_whitelist:
+                return JSONResponse(content={
+                    "whitelist_enabled": False,
+                    "allowed_ips": "all"
+                })
+
+            ips = self.ip_whitelist.get_all_ips()
+
+            return JSONResponse(content={
+                "whitelist_enabled": True,
+                "allowed_ips": ips if ips else [],
+                "count": len(ips) if ips else 0
             })
 
     def __repr__(self) -> str:

@@ -1,0 +1,16 @@
+# IP Whitelist for Fiba Tracker
+# One IP address per line
+# Lines starting with # are comments
+# File is read on EVERY connection - changes take effect immediately!
+
+# Localhost
+127.0.0.1
+
+# Vadim IP
+89.149.92.92
+
+# Example: Office IP
+# 192.168.1.100
+
+# To add IPs without editing this file, use REST API:
+# curl -X POST "http://localhost:8000/api/admin/whitelist/add?ip=YOUR_IP&admin_key=YOUR_KEY"

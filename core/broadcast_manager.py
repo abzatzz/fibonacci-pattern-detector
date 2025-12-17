@@ -12,6 +12,7 @@ from typing import Set, Dict, Any, Optional
 from datetime import datetime
 import websockets
 from websockets.legacy.server import WebSocketServerProtocol
+from utils.rate_limiter import RateLimiter, IPWhitelist
 
 
 class BroadcastManager:
@@ -55,7 +56,10 @@ class BroadcastManager:
         port: int = 8765,
         logger: Optional[logging.Logger] = None,
         max_message_size: int = 10 * 1024 * 1024,  # 10 MB
-        snapshot_callback = None  # Callback to get current state
+        snapshot_callback = None,  # Callback to get current state
+        rate_limiting_enabled: bool = True,
+        max_connections_per_minute: int = 100,
+        whitelist_file: Optional[str] = None
     ):
         """
         Initialize broadcast manager
@@ -84,6 +88,25 @@ class BroadcastManager:
         # Statistics
         self.total_messages_sent = 0
         self.total_connections = 0
+
+        # Rate limiting
+        self.rate_limiting_enabled = rate_limiting_enabled
+
+        if rate_limiting_enabled:
+            self.rate_limiter = RateLimiter(
+                max_requests=max_connections_per_minute,
+                window_seconds=60,
+                logger=logger
+            )
+            self.ip_whitelist = IPWhitelist(
+                whitelist_file=whitelist_file,
+                logger=logger
+            )
+            logger.info("✓ Rate limiting enabled for WebSocket")
+        else:
+            self.rate_limiter = None
+            self.ip_whitelist = None
+            logger.info("⚠ Rate limiting DISABLED for WebSocket")
 
         self.logger.info(
             f"BroadcastManager initialized (ws://{host}:{port})"
@@ -300,6 +323,21 @@ class BroadcastManager:
             path: Request path
         """
         client_address = websocket.remote_address
+        client_ip = client_address[0] if client_address else "unknown"
+
+        # ← ДОБАВИТЬ rate limiting проверку В САМОМ НАЧАЛЕ:
+        if self.rate_limiting_enabled:
+            # Check IP whitelist
+            if self.ip_whitelist and not self.ip_whitelist.is_allowed(client_ip):
+                self.logger.warning(f"Blocked connection from {client_ip} (not in whitelist)")
+                await websocket.close(code=1008, reason="IP not allowed")
+                return
+
+            # Check rate limit
+            if self.rate_limiter and not self.rate_limiter.is_allowed(client_ip):
+                self.logger.warning(f"Rate limit exceeded for {client_ip}")
+                await websocket.close(code=1008, reason="Rate limit exceeded")
+                return
         self.logger.info(f"New client connected: {client_address}")
 
         # Add to clients set
