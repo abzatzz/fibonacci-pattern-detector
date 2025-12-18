@@ -33,6 +33,9 @@ ENV/
 *~
 .DS_Store
 
+# Settings with secrets
+settings.py
+
 # Configuration (sensitive data)
 config/config.py
 
