@@ -116,3 +116,24 @@ WHITELIST_FILE = "whitelist.txt"  # or None
 
 # Admin API key for managing whitelist via REST API
 ADMIN_API_KEY = "OFjsrohii67854_12345"
+
+# =============================================================================
+# TICKER FILTERING
+# =============================================================================
+
+# Enable strict ASCII filtering (only A-Z, 0-9)
+STRICT_ASCII_FILTER = True
+
+# Require USDT suffix (set False for other quote currencies)
+REQUIRE_USDT_SUFFIX = True
+
+# Manual ticker blacklist (skip specific tickers)
+TICKER_BLACKLIST = [
+    # Add tickers to ignore here
+    # Example:
+    # "OLDUSDT",
+    # "TESTUSDT",
+]
+
+# Log filtered tickers (useful for debugging)
+LOG_FILTERED_TICKERS = True

@@ -257,7 +257,7 @@ class FibaUpdater:
                 extremum_updated = True
 
                 if self.detailed_logging:
-                    self.logger.info(
+                    self.logger.debug(
                         f"{direction.value} [{fiba.fiba_id}]: "
                         f"Extremum updated to {round(fiba.extremum_price, price_precision)}, "
                         f"bars={fiba.bars_count}"
@@ -282,7 +282,7 @@ class FibaUpdater:
                 extremum_updated = True
 
                 if self.detailed_logging:
-                    self.logger.info(
+                    self.logger.debug(
                         f"{direction.value} [{fiba.fiba_id}]: "
                         f"Extremum updated to {round(fiba.extremum_price, price_precision)}, "
                         f"bars={fiba.bars_count}"

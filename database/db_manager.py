@@ -392,7 +392,7 @@ class DBManager:
                     for db_info in db_ticker_infos
                 ]
 
-                self.logger.info(f"Loaded {len(ticker_infos)} ticker infos from main.ticker (status_id=2)")
+                self.logger.debug(f"Loaded {len(ticker_infos)} ticker infos from main.ticker (status_id=2)")
                 return ticker_infos
 
         except SQLAlchemyError as e:

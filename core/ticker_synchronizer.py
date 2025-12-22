@@ -7,6 +7,7 @@ Handles initial load and periodic sync with database.
 
 import asyncio
 import logging
+import re
 from typing import List, Set
 
 from sqlalchemy import select
@@ -71,6 +72,7 @@ class TickerSynchronizer:
         # Runtime state
         self.running = False
         self.sync_task = None
+        self.config = None
 
         self.logger.info(
             f"TickerSynchronizer initialized (sync_interval={sync_interval}s)"
@@ -80,79 +82,106 @@ class TickerSynchronizer:
     # PUBLIC API
     # =========================================================================
 
-    async def load_ticker_configs(self) -> List[TickerInfo]:
+    def _filter_tickers(
+            self,
+            ticker_infos: List[TickerInfo],
+            verbose: bool = True  # ← ДОБАВИТЬ параметр
+    ) -> List[TickerInfo]:
         """
-        Load active ticker configurations from main.ticker table
+        Filter tickers based on configuration rules
 
-        Query:
-            SELECT * FROM main.ticker WHERE status_id = 2
-
-        Only tickers with status_id = 2 (trading) are loaded.
+        Args:
+            ticker_infos: List of tickers from database
+            verbose: Log all filter results (False = only log if filtered)
 
         Returns:
-            List of TickerInfo objects
-
-        Raises:
-            SQLAlchemyError: If database query fails
+            Filtered list of tickers
         """
-        try:
-            async with self.db_manager.session_maker() as session:
-                result = await session.execute(
-                    select(TickerInfoDBModel).where(
-                        TickerInfoDBModel.status_id == 2  # 2 = trading
-                    )
+        filtered = []
+        skipped = {}
+
+        # Get config settings
+        strict_ascii = getattr(self.config, 'STRICT_ASCII_FILTER', True)
+        require_usdt = getattr(self.config, 'REQUIRE_USDT_SUFFIX', True)
+        blacklist = getattr(self.config, 'TICKER_BLACKLIST', [])
+        log_filtered = getattr(self.config, 'LOG_FILTERED_TICKERS', True)
+
+        # Build regex pattern
+        if require_usdt:
+            pattern = re.compile(r'^[A-Z0-9]+USDT$')
+        else:
+            pattern = re.compile(r'^[A-Z0-9]+$')
+
+        for ticker in ticker_infos:
+            symbol = ticker.symbol
+
+            # Check 1: Manual blacklist
+            if symbol in blacklist:
+                skipped[symbol] = 'blacklisted'
+                continue
+
+            # Check 2: Strict ASCII filter
+            if strict_ascii:
+                if not pattern.match(symbol):
+                    if not symbol.isascii():
+                        skipped[symbol] = 'non-ASCII'
+                    elif require_usdt and not symbol.endswith('USDT'):
+                        skipped[symbol] = 'no USDT suffix'
+                    else:
+                        skipped[symbol] = 'invalid chars'
+                    continue
+
+            # Passed all filters
+            filtered.append(ticker)
+
+        # Logging
+        if log_filtered:
+            if skipped:
+                # Always log if something was filtered
+                self.logger.info(
+                    f"Ticker filter: {len(filtered)} passed, {len(skipped)} filtered"
                 )
-                db_tickers = result.scalars().all()
 
-            # Convert to TickerInfo dataclasses
-            ticker_infos = [
-                TickerInfo(
-                    symbol=t.name,  # DB column 'name' → 'symbol'
-                    price_precision=t.price_precision,
-                    qty_precision=t.qty_precision
-                )
-                for t in db_tickers
-            ]
+                # Group by reason
+                reasons = {}
+                for symbol, reason in skipped.items():
+                    reasons.setdefault(reason, []).append(symbol)
 
-            self.logger.info(
-                f"Loaded {len(ticker_infos)} active tickers from main.ticker table"
-            )
+                for reason, symbols in sorted(reasons.items()):
+                    count = len(symbols)
+                    sample = ', '.join(sorted(symbols)[:10])
+                    if count > 10:
+                        sample += f' (+{count - 10} more)'
 
-            return ticker_infos
+                    self.logger.info(f"  Filtered ({reason}): {sample}")
 
-        except Exception as e:
-            self.logger.error(f"Failed to load ticker configs: {e}", exc_info=True)
-            raise
+            elif verbose:
+                # Only log "0 filtered" if verbose=True (initial sync)
+                self.logger.info(f"Ticker filter: {len(filtered)} passed, 0 filtered")
+            # else: silent (periodic sync, nothing filtered)
+
+        return filtered
 
     async def initial_sync(self) -> List[TickerInfo]:
         """
-        Perform initial sync on application startup
-
-        Loads all active tickers from database and returns them
-        for TickerManager to start.
-
-        Does NOT start tickers itself - that's TickerManager's responsibility.
-        This provides clean separation: synchronizer loads data,
-        manager controls lifecycle.
+        Initial synchronization on startup
 
         Returns:
-            List of TickerInfo for TickerManager.start_all_tickers()
-
-        Example:
-            # In application.py
-            ticker_infos = await synchronizer.initial_sync()
-            await ticker_manager.start_all_tickers(ticker_infos)
-            await synchronizer.start()  # Start periodic sync
+            List of filtered TickerInfo objects
         """
         self.logger.info("Performing initial sync with database...")
 
-        ticker_infos = await self.load_ticker_configs()
+        ticker_infos = await self.db_manager.get_all_ticker_infos()
+        self.logger.info(f"Loaded {len(ticker_infos)} tickers from database")
+
+        # Apply filters (verbose=True для startup)
+        filtered_tickers = self._filter_tickers(ticker_infos, verbose=True)
 
         self.logger.info(
-            f"Initial sync complete: {len(ticker_infos)} tickers ready to start"
+            f"Initial sync complete: {len(filtered_tickers)} tickers ready to start"
         )
 
-        return ticker_infos
+        return filtered_tickers
 
     async def start(self):
         """
@@ -272,7 +301,11 @@ class TickerSynchronizer:
 
         try:
             # 1. Load current DB state
-            db_tickers = await self.load_ticker_configs()
+            db_tickers = await self.db_manager.get_all_ticker_infos()
+
+            # Apply filters (verbose=False для periodic sync)
+            db_tickers = self._filter_tickers(db_tickers, verbose=False)
+
             db_symbols: Set[str] = {t.symbol for t in db_tickers}
 
             # 2. Get currently running tickers

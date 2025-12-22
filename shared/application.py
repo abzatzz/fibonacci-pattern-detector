@@ -344,6 +344,7 @@ class Application:
             sync_interval=self.config.TICKER_SYNC_INTERVAL
         )
         self.logger.info("✓ TickerSynchronizer initialized")
+        self.ticker_synchronizer.config = self.config
 
         # 9. Health Checker
         self.health_checker = HealthChecker(
