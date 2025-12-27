@@ -15,10 +15,10 @@ BINANCE_TESTNET = False
 # =============================================================================
 # DATABASE CONFIGURATION (MariaDB)
 # =============================================================================
-DB_HOST = "51.91.27.194"
+DB_HOST = ""
 DB_PORT = 1871
-DB_USER = "remote"
-DB_PASSWORD = "nDD@&HcsEdJ^oLRMlK"
+DB_USER = ""
+DB_PASSWORD = ""
 DB_NAME = "fiba_tracker"
 DB_POOL_SIZE = 20
 DB_POOL_RECYCLE = 3600
@@ -53,8 +53,8 @@ TICKER_SYNC_INTERVAL = 60
 # TELEGRAM NOTIFICATIONS
 # =============================================================================
 TELEGRAM_ENABLED = True
-TELEGRAM_BOT_TOKEN = "6724191196:AAEgRpLvXCpipN888abo1C49FhIzLB2K-SQ"
-TELEGRAM_CHAT_ID = "-1003156337411"
+TELEGRAM_BOT_TOKEN = ""
+TELEGRAM_CHAT_ID = ""
 TELEGRAM_RATE_LIMIT_SECONDS = 60
 TELEGRAM_MAX_RETRIES = 3
 
@@ -115,7 +115,7 @@ REST_API_RATE_WINDOW = 60     # Window in seconds
 WHITELIST_FILE = "whitelist.txt"  # or None
 
 # Admin API key for managing whitelist via REST API
-ADMIN_API_KEY = "OFjsrohii67854_12345"
+ADMIN_API_KEY = ""
 
 # =============================================================================
 # TICKER FILTERING

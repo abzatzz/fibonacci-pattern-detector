@@ -88,7 +88,7 @@ Application (Orchestrator)
 
 1. **Clone repository**:
 ```bash
-git clone https://github.com/yourusername/fiba-tracker.git
+git clone https://github.com/abzatzz/fibonacci-pattern-detector.git
 cd fiba-tracker
 ```
 
@@ -513,7 +513,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 💬 Support
 
-- **Issues**: [GitHub Issues](https://github.com/yourusername/fiba-tracker/issues)
+- **Issues**: [GitHub Issues](https://github.com/abzatzz/fibonacci-pattern-detector/issues)
 - **Documentation**: See [ARCHITECTURE.md](ARCHITECTURE.md)
 - **API Reference**: See [API_README.md](API_README.md)
 
@@ -525,8 +525,13 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - **python-binance** library for robust Binance API integration
 - **FastAPI** for modern REST API framework
 
----
+## 📞 Contact
 
-**Last Updated**: 2025-12-18  
-**Version**: 1.0.0  
-**Status**: Production Ready ✅
+**Vadim Dolghin** — Python Backend Developer
+
+- GitHub: [@abzatzz](https://github.com/abzatzz)
+- LinkedIn: [vadim-dolghin](https://linkedin.com/in/vadim-dolghin)
+- Telegram: [@Abzatzz](https://t.me/Abzatzz)
+- Email: vadim.dolghin.dev@gmail.com
+
+Open for freelance projects and contract work.
